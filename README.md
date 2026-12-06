@@ -1,0 +1,81 @@
+# rdwebapps
+
+Linux launchers for RemoteApps published through an RD Web feed.
+
+The tool subscribes to a feed, lists the published applications, writes a
+`.desktop` launcher and an icon for each one into the desktop menu, and
+refreshes them automatically. Every application opens in its own window
+through FreeRDP.
+
+**Status: design.** Nothing is implemented yet; the skeleton and the
+technical notes are in place.
+
+## Background
+
+- Microsoft ships **no Linux client** for RemoteApp or Remote Desktop feeds:
+  Windows App covers Windows, macOS, iOS/iPadOS, Android/Chrome OS, the
+  browser and Meta Quest.
+- The **web client** works in a browser but depends on server-side
+  configuration (the broker certificate must be imported into RD Web Access).
+- The **native feed** is `https://<server>/RDWeb/Feed/webfeed.aspx`, using
+  Windows authentication (NTLM/Negotiate). For each resource it contains the
+  title, the complete `.rdp` file and the icon.
+- **FreeRDP 3** supports RemoteApp (`/app`), the gateway (`/g`) and load
+  balancing (`/lb`).
+- Behaviour described in these documents was verified against a live RD Web
+  deployment.
+
+## Planned architecture
+
+| Item | Location |
+|---|---|
+| Program | `src/rdwebapps.py` |
+| Configuration (account, feed URL) | `~/.config/rdwebapps/config.json` |
+| Password | gnome-keyring, service `rdwebapps` |
+| `.rdp` files | `~/.local/share/rdwebapps/*.rdp` |
+| Icons | `~/.local/share/rdwebapps/icons/` |
+| Launchers | `~/.local/share/applications/rdwebapps-*.desktop` |
+| Refresh | systemd user timer |
+
+The core (feed, generation, launching) stays usable without a display. The
+GTK3 window is only a management front-end.
+
+## Dependencies
+
+Present or available in APT on Debian/Ubuntu derivatives:
+
+`curl`, `freerdp3-x11`, `libsecret-tools`, `zenity`, `python3-gi`,
+`gir1.2-gtk-3.0`.
+
+## Planned usage
+
+```bash
+rdwebapps login              # store the account and feed URL
+rdwebapps refresh            # update the application list and launchers
+rdwebapps launch accounting
+rdwebapps gui                # GTK3 management window
+```
+
+## Decisions
+
+- **Python 3** (standard library) + **PyGObject/GTK3**, no framework.
+- The **feed** is the source of truth; the application list is never
+  hardcoded.
+- The **feed URL** comes from configuration; no server is built in.
+- The **password** lives in the keyring, never in a file or in `argv`.
+- FreeRDP receives its arguments through `stdin` (`/args-from: stdin`), which
+  keeps the password out of the process list.
+- RemoteApps are launched with `/cert:tofu` for the internal broker
+  certificate; the certificate is pinned after the first acceptance.
+
+Technical details: [`notes/rdweb-feed.md`](notes/rdweb-feed.md).
+
+## Documentation
+
+- `NOTES.md` — decision log
+- `TODO.md` — remaining work
+- `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
+
+## License
+
+MIT. See [LICENSE](LICENSE).
