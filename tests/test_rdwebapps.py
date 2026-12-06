@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
@@ -121,6 +122,13 @@ class FeedTests(unittest.TestCase):
         self.assertIn("ntlm", config)
         self.assertIn("http1.1", config)
         self.assertIn('proto-redir = "=https"', config)
+        self.assertNotIn("cookie", config)
+
+    def test_curl_config_sends_the_login_cookie(self):
+        config = rdwebapps.build_curl_config(
+            FEED_URL, "alice", "secret", cookie=".ASPXAUTH=ABC"
+        )
+        self.assertIn('cookie = ".ASPXAUTH=ABC"', config)
 
     def test_parse_feed(self):
         resources, skipped = rdwebapps.parse_feed(FEED)
@@ -129,6 +137,14 @@ class FeedTests(unittest.TestCase):
         self.assertEqual("Comptabilit\u00e9", resources[0]["title"])
         self.assertEqual(ICON_BYTES, resources[0]["icon"])
         self.assertIsNone(resources[1]["icon"])
+
+    def test_parse_feed_accepts_bom_and_resource_collection_root(self):
+        body = b"\xef\xbb\xbf" + FEED.replace(
+            b"<Workspace", b"<ResourceCollection"
+        ).replace(b"</Workspace>", b"</ResourceCollection>")
+        resources, skipped = rdwebapps.parse_feed(body)
+        self.assertEqual(["res-1", "res-2"], [r["id"] for r in resources])
+        self.assertEqual(1, skipped)
 
     def test_parse_feed_without_namespace(self):
         feed = make_feed(make_app("res-1", "Calculator", "calc"), namespace=False)
@@ -166,6 +182,160 @@ class FeedTests(unittest.TestCase):
         self.assertEqual("app", renamed[0]["slug"])
 
 
+REFERENCED_FEED = b"""<?xml version="1.0" encoding="utf-8"?>
+<ResourceCollection PubDate="2026-12-06T21:22:54Z" SchemaVersion="1.0"
+    xmlns="http://schemas.microsoft.com/termserv/2012">
+  <Publisher Name="Example" ID="pub">
+    <Resources>
+      <Resource ID="rid" Alias="calc-Example" Title="Calculator" Type="RemoteApp">
+        <Icons>
+          <IconRaw FileType="Ico" FileURL="/RDWeb/Feed/rdp/calc.ico"/>
+          <Icon32 Dimensions="32x32" FileType="Png"
+              FileURL="/RDWeb/Feed/rdp/calc_32x32.png"/>
+        </Icons>
+        <FileExtensions/>
+        <HostingTerminalServers>
+          <HostingTerminalServer>
+            <ResourceFile FileExtension=".rdp" URL="/RDWeb/Feed/rdp/calc.rdp"/>
+            <TerminalServerRef Ref="broker.example.com"/>
+          </HostingTerminalServer>
+        </HostingTerminalServers>
+      </Resource>
+      <Resource ID="desk" Title="Desktop" Type="Desktop">
+        <HostingTerminalServers>
+          <HostingTerminalServer>
+            <ResourceFile FileExtension=".rdp" URL="/RDWeb/Feed/rdp/desk.rdp"/>
+          </HostingTerminalServer>
+        </HostingTerminalServers>
+      </Resource>
+    </Resources>
+  </Publisher>
+</ResourceCollection>
+"""
+
+
+class ResourceAddressTests(unittest.TestCase):
+    def test_parse_referenced_schema(self):
+        resources, skipped = rdwebapps.parse_feed(REFERENCED_FEED)
+        self.assertEqual(["rid"], [r["id"] for r in resources])
+        self.assertEqual(1, skipped)
+        resource = resources[0]
+        self.assertEqual("Calculator", resource["title"])
+        self.assertIsNone(resource["rdp"])
+        self.assertEqual("/RDWeb/Feed/rdp/calc.rdp", resource["rdp_url"])
+        self.assertEqual("/RDWeb/Feed/rdp/calc_32x32.png", resource["icon_url"])
+
+    def test_resolve_resource_url(self):
+        resolve = rdwebapps.resolve_resource_url
+        expected = "https://rds.example.com/RDWeb/x.rdp"
+        self.assertEqual(expected, resolve(FEED_URL, "/RDWeb/x.rdp"))
+        self.assertEqual(expected, resolve(FEED_URL, expected))
+        for candidate in [
+            "",
+            "http://rds.example.com/RDWeb/x.rdp",
+            "https://evil.example.com/RDWeb/x.rdp",
+            "//evil.example.com/RDWeb/x.rdp",
+        ]:
+            self.assertIsNone(resolve(FEED_URL, candidate), candidate)
+
+    def test_decode_text(self):
+        decode = rdwebapps.decode_text
+        self.assertEqual("hello", decode(b"hello"))
+        self.assertEqual("hello", decode(b"\xef\xbb\xbfhello"))
+        self.assertEqual("hello", decode("hello".encode("utf-16")))
+        self.assertEqual("caf\u00e9", decode("caf\u00e9".encode("cp1252")))
+
+    def test_materialize_downloads_rdp_and_icon(self):
+        resources, _ = rdwebapps.parse_feed(REFERENCED_FEED)
+        calls = []
+
+        def download(url):
+            calls.append(url)
+            if url.endswith(".rdp"):
+                return rdwebapps.FeedResponse(
+                    "200", "application/x-rdp", url, b"full address:s:broker.example.com\r\n"
+                )
+            return rdwebapps.FeedResponse("200", "image/png", url, ICON_BYTES)
+
+        ready = rdwebapps.materialize_resources(resources, FEED_URL, download)
+        self.assertEqual(1, len(ready))
+        self.assertEqual(
+            "full address:s:broker.example.com\r\n", ready[0]["rdp"]
+        )
+        self.assertEqual(ICON_BYTES, ready[0]["icon"])
+        self.assertEqual(
+            [
+                "https://rds.example.com/RDWeb/Feed/rdp/calc.rdp",
+                "https://rds.example.com/RDWeb/Feed/rdp/calc_32x32.png",
+            ],
+            calls,
+        )
+
+    def test_materialize_refuses_foreign_addresses(self):
+        resources = [
+            {
+                "id": "rid",
+                "title": "Calculator",
+                "type": "RemoteApp",
+                "rdp": None,
+                "rdp_url": "https://evil.example.com/calc.rdp",
+                "icon": None,
+                "icon_url": None,
+            }
+        ]
+        calls = []
+        ready = rdwebapps.materialize_resources(
+            resources, FEED_URL, lambda url: calls.append(url)
+        )
+        self.assertEqual([], ready)
+        self.assertEqual([], calls)
+
+
+class FeedLoginTests(unittest.TestCase):
+    def test_login_token_is_sent_back_as_cookie(self):
+        calls = []
+
+        def fake_curl_get(feed_url, account, password, cookie=None):
+            calls.append(cookie)
+            if cookie is None:
+                return rdwebapps.FeedResponse(
+                    "200",
+                    "application/x-msts-webfeed-login; charset=utf-8",
+                    "https://rds.example.com/RDWeb/FeedLogin/WebFeedLogin.aspx",
+                    b"ABC123\n",
+                )
+            return rdwebapps.FeedResponse("200", "application/xml", FEED_URL, FEED)
+
+        with mock.patch.object(rdwebapps, "curl_get", fake_curl_get):
+            response = rdwebapps.FeedSession(FEED_URL, r"EXAMPLE\alice", "secret").load()
+
+        self.assertEqual([None, ".ASPXAUTH=ABC123"], calls)
+        self.assertEqual(FEED, response.body)
+
+    def test_refused_token_is_an_error(self):
+        def fake_curl_get(feed_url, account, password, cookie=None):
+            return rdwebapps.FeedResponse(
+                "200",
+                "application/x-msts-webfeed-login",
+                "https://rds.example.com/RDWeb/FeedLogin/WebFeedLogin.aspx",
+                b"ABC123",
+            )
+
+        with mock.patch.object(rdwebapps, "curl_get", fake_curl_get):
+            with self.assertRaises(SystemExit) as raised:
+                rdwebapps.FeedSession(FEED_URL, "alice", "secret").load()
+        self.assertIn("refused the feed login token", str(raised.exception))
+
+    def test_missing_credentials_are_reported(self):
+        def fake_curl_get(feed_url, account, password, cookie=None):
+            return rdwebapps.FeedResponse("401", "text/html", feed_url, b"")
+
+        with mock.patch.object(rdwebapps, "curl_get", fake_curl_get):
+            with self.assertRaises(SystemExit) as raised:
+                rdwebapps.FeedSession(FEED_URL, "alice", "secret").load()
+        self.assertIn("HTTP 401", str(raised.exception))
+
+
 class RefreshTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -179,7 +349,7 @@ class RefreshTests(unittest.TestCase):
                 "MANIFEST_PATH",
                 "load_config",
                 "lookup_password",
-                "fetch_feed",
+                "curl_get",
             )
         }
         rdwebapps.DATA_DIR = root / "data"
@@ -193,7 +363,7 @@ class RefreshTests(unittest.TestCase):
         }
         rdwebapps.lookup_password = lambda account, feed: "secret"
         self.feed = FEED
-        rdwebapps.fetch_feed = lambda feed_url, account, password: self.response(self.feed)
+        rdwebapps.curl_get = lambda url, account, password, cookie=None: self.response(self.feed)
 
     def response(self, body):
         return rdwebapps.FeedResponse("200", "text/xml", FEED_URL, body)

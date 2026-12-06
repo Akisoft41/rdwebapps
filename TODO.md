@@ -6,10 +6,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 - [ ] 2026-12-06 — `launch`: build the FreeRDP arguments, pass them through
   `stdin`, `/cert:tofu`
-- [ ] 2026-12-06 — Validate `refresh` against the live server (NTLM handshake,
-  302 toward the feed login page)
-- [ ] 2026-12-06 — Diagnose the non-XML answer of the live feed (now reported
-  with status, content type and preview)
 - [ ] 2026-12-06 — End-to-end test on one published application
 
 ## Interface
@@ -23,6 +19,8 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 - [ ] 2026-12-06 — Install script: `~/.local/bin` link, systemd user units,
   timer activation
 - [ ] 2026-12-06 — Daily refresh timer, tested after reconnection
+- [ ] 2026-12-06 — Speed up refresh: resource files are downloaded one by one
+  (about 15 s for 24 applications); consider a small parallel pool
 - [ ] 2026-12-06 — Behaviour when the internal certificate changes (tofu:
   new acceptance)
 - [ ] 2026-12-06 — Check the purge when an application is removed server-side

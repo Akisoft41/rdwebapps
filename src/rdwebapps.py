@@ -30,7 +30,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 APP_ID = "rdwebapps"
 KEYRING_SERVICE = "rdwebapps"
@@ -213,11 +213,17 @@ def curl_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def build_curl_config(feed_url: str, account: str, password: str) -> str:
+def build_curl_config(
+    feed_url: str, account: str, password: str, cookie: str | None = None
+) -> str:
     lines = [
         f'url = "{curl_escape(feed_url)}"',
         f'user = "{curl_escape(f"{account}:{password}")}"',
         'header = "Accept: application/xml, text/xml;q=0.9, */*;q=0.1"',
+    ]
+    if cookie:
+        lines.append(f'cookie = "{curl_escape(cookie)}"')
+    lines += [
         "silent",
         "show-error",
         "location",
@@ -254,7 +260,134 @@ def preview(data: bytes, limit: int = 120) -> str:
     return repr(text)
 
 
+def is_feed_login(response: FeedResponse) -> bool:
+    media_type = response.content_type.split(";", 1)[0].strip().lower()
+    return media_type == "application/x-msts-webfeed-login"
+
+
+def check_status(response: FeedResponse, feed_url: str) -> None:
+    if response.status == "401":
+        fail("the server rejected the credentials (HTTP 401); run login again")
+    if response.status == "403":
+        fail("the server denied access (HTTP 403)")
+    if response.status != "200":
+        fail(
+            f"unexpected HTTP status: {response.status or 'none'} "
+            f"from {response.url or feed_url}"
+        )
+
+
 def fetch_feed(feed_url: str, account: str, password: str) -> FeedResponse:
+    return FeedSession(feed_url, account, password).load()
+
+
+class FeedSession:
+    """Feed requests sharing the same login cookie."""
+
+    def __init__(self, feed_url: str, account: str, password: str) -> None:
+        self.feed_url = feed_url
+        self.account = account
+        self.password = password
+        self.cookie: str | None = None
+
+    def get(self, url: str) -> FeedResponse:
+        return curl_get(url, self.account, self.password, cookie=self.cookie)
+
+    def load(self) -> FeedResponse:
+        response = self.get(self.feed_url)
+        check_status(response, self.feed_url)
+
+        if is_feed_login(response):
+            token = response.body.decode("utf-8", errors="replace").strip()
+            if not token:
+                fail("the feed login page returned an empty token")
+            self.cookie = f".ASPXAUTH={token}"
+            response = self.get(self.feed_url)
+            check_status(response, self.feed_url)
+            if is_feed_login(response):
+                fail("the server refused the feed login token; login page returned again")
+
+        return response
+
+    def download(self, url: str) -> FeedResponse | None:
+        response = self.get(url)
+        if response.status != "200":
+            warn(f"cannot download {url}: HTTP {response.status or 'none'}")
+            return None
+        return response
+
+
+def resolve_resource_url(base_url: str, candidate: str) -> str | None:
+    """Resolve a resource address, but only on the feed's own origin.
+
+    The login cookie is a bearer token: sending it to another host would leak
+    it, so absolute addresses elsewhere are refused.
+    """
+    if not candidate:
+        return None
+    absolute = urljoin(base_url, candidate)
+    parts = urlsplit(absolute)
+    base = urlsplit(base_url)
+    if parts.scheme.lower() != "https":
+        return None
+    if parts.netloc.lower() != base.netloc.lower():
+        return None
+    return absolute
+
+
+def decode_text(data: bytes) -> str:
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
+def materialize_resources(
+    resources: list[dict[str, object]],
+    feed_url: str,
+    download,
+) -> list[dict[str, object]]:
+    """Fetch the .rdp file and icon of resources that only provide addresses."""
+    ready: list[dict[str, object]] = []
+    for resource in resources:
+        rdp = resource.get("rdp")
+        if rdp is None:
+            url = resolve_resource_url(feed_url, str(resource.get("rdp_url") or ""))
+            if not url:
+                warn(f"resource {resource['id']} has no usable RDP address; ignored")
+                continue
+            response = download(url)
+            if response is None:
+                continue
+            rdp = decode_text(response.body)
+            if not rdp.strip():
+                warn(f"resource {resource['id']} has an empty RDP file; ignored")
+                continue
+
+        icon = resource.get("icon")
+        if icon is None and resource.get("icon_url"):
+            url = resolve_resource_url(feed_url, str(resource["icon_url"]))
+            if url:
+                response = download(url)
+                if response is not None:
+                    if response.body.startswith(PNG_SIGNATURE):
+                        icon = response.body
+                    else:
+                        warn(f"the icon of {resource['title']!r} is not a PNG; ignored")
+
+        resource["rdp"] = rdp
+        resource["icon"] = icon
+        ready.append(resource)
+    return ready
+
+
+def curl_get(
+    feed_url: str, account: str, password: str, cookie: str | None = None
+) -> FeedResponse:
     body_file = tempfile.NamedTemporaryFile(
         prefix="rdwebapps-feed-", suffix=".xml", delete=False
     )
@@ -272,7 +405,7 @@ def fetch_feed(feed_url: str, account: str, password: str) -> FeedResponse:
                     "--write-out",
                     "%{http_code}\t%{content_type}\t%{url_effective}",
                 ],
-                input=build_curl_config(feed_url, account, password),
+                input=build_curl_config(feed_url, account, password, cookie),
                 text=True,
                 capture_output=True,
                 check=False,
@@ -288,13 +421,6 @@ def fetch_feed(feed_url: str, account: str, password: str) -> FeedResponse:
         status = meta[0] if meta else ""
         content_type = meta[1] if len(meta) > 1 else ""
         effective_url = meta[2] if len(meta) > 2 else ""
-
-        if status == "401":
-            fail("the server rejected the credentials (HTTP 401); run login again")
-        if status == "403":
-            fail("the server denied access (HTTP 403)")
-        if status != "200":
-            fail(f"unexpected HTTP status: {status or 'none'} from {effective_url or feed_url}")
 
         try:
             body = body_path.read_bytes()
@@ -326,9 +452,14 @@ def child_text(element: ET.Element, name: str) -> str:
     return ""
 
 
+def strip_bom(data: bytes) -> bytes:
+    return data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+
+
 def parse_feed(data: bytes, context: str = "") -> tuple[list[dict[str, object]], int]:
     """Return (RemoteApp resources, skipped non-RemoteApp resources)."""
     suffix = f" ({context})" if context else ""
+    data = strip_bom(data)
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
@@ -337,7 +468,7 @@ def parse_feed(data: bytes, context: str = "") -> tuple[list[dict[str, object]],
     root_name = local_name(root.tag).lower()
     if root_name == "html":
         fail(f"the server returned an HTML page instead of the feed{suffix}")
-    if root_name != "workspace":
+    if root_name not in {"workspace", "resourcecollection"}:
         fail(f"unexpected document <{root_name}>, not an RD Web feed{suffix}")
 
     resources: list[dict[str, object]] = []
@@ -363,26 +494,52 @@ def parse_feed(data: bytes, context: str = "") -> tuple[list[dict[str, object]],
             continue
 
         rdp = child_text(element, "RDPFileContents")
-        if not rdp:
-            warn(f"resource {resource_id} has no RDP content; ignored")
+        rdp_url = None if rdp else find_resource_file_url(element)
+        if not rdp and not rdp_url:
+            warn(f"resource {resource_id} has no RDP content or address; ignored")
             continue
 
-        title = child_text(element, "Title") or resource_id
+        title = (element.get("Title") or child_text(element, "Title") or resource_id).strip()
         icon_text = child_text(element, "IconContents")
-        icon = decode_icon(icon_text, title)
+        icon = decode_icon(icon_text, title) if icon_text else None
+        icon_url = None if icon else find_icon_url(element)
 
         resources.append(
             {
                 "id": resource_id,
                 "title": title,
                 "type": resource_type or "Microsoft.RemoteApp",
-                "rdp": rdp,
+                "rdp": rdp or None,
+                "rdp_url": rdp_url,
                 "icon": icon,
+                "icon_url": icon_url,
             }
         )
         seen.add(resource_id)
 
     return resources, skipped
+
+
+def find_resource_file_url(element: ET.Element) -> str | None:
+    for child in element.iter():
+        if local_name(child.tag) == "ResourceFile":
+            url = (child.get("URL") or "").strip()
+            if url:
+                return url
+    return None
+
+
+def find_icon_url(element: ET.Element) -> str | None:
+    candidates: list[tuple[int, str]] = []
+    for child in element.iter():
+        name = local_name(child.tag)
+        if name not in {"Icon32", "IconRaw"}:
+            continue
+        file_type = (child.get("FileType") or "").lower()
+        url = (child.get("FileURL") or "").strip()
+        if url and "png" in file_type:
+            candidates.append((0 if name == "Icon32" else 1, url))
+    return min(candidates)[1] if candidates else None
 
 
 def decode_icon(value: str, title: str) -> bytes | None:
@@ -609,15 +766,20 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
         except BlockingIOError:
             fail("another refresh is already running")
 
-        body = fetch_feed(feed_url, account, password)
-        if not body.body.lstrip().startswith(b"<"):
+        session = FeedSession(feed_url, account, password)
+        response = session.load()
+        data = strip_bom(response.body)
+        if not data.lstrip().startswith(b"<"):
             fail(
                 "the server returned something that is not XML "
-                f"({body.describe()}): {preview(body.body)}"
+                f"({response.describe()}): {preview(data)}"
             )
-        resources, skipped = parse_feed(body.body, body.describe())
+        resources, skipped = parse_feed(data, response.describe())
         if not resources:
             fail("the feed contains no RemoteApp; nothing changed")
+        resources = materialize_resources(resources, feed_url, session.download)
+        if not resources:
+            fail("no RemoteApp could be read from the feed; nothing changed")
 
         _, previous = parse_manifest()
         assign_slugs(resources, previous)
@@ -694,10 +856,14 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
         f"{'application' if len(resources) == 1 else 'applications'} from {host}: "
         f"{icons} {'icon' if icons == 1 else 'icons'}, {removed} removed."
     )
-    if skipped:
+    if skipped == 1:
         print(
-            f"Skipped {skipped} published "
-            f"{'resource' if skipped == 1 else 'resources'} that are not RemoteApps "
+            "Skipped 1 published resource that is not a RemoteApp "
+            "(full desktops are not supported yet)."
+        )
+    elif skipped:
+        print(
+            f"Skipped {skipped} published resources that are not RemoteApps "
             "(full desktops are not supported yet)."
         )
 

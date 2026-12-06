@@ -7,9 +7,9 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP.
 
-**Status: core in progress.** `login`, `refresh` and `list` are implemented;
-`launch` and `gui` are still skeletons. The feed request has been exercised
-against recorded feeds only, not yet against a live server.
+**Status: core in progress.** `login`, `refresh` and `list` are implemented
+and work against a live RD Web deployment; `launch` and `gui` are still
+skeletons.
 
 ## Background
 
@@ -91,8 +91,10 @@ fails at login instead of at the first refresh.
 
 `refresh` writes, per RemoteApp: `<slug>.rdp`, `icons/<slug>.png` when the
 feed provides one, and `rdwebapps-<slug>.desktop` in the applications
-directory. It then removes the launchers of applications that disappeared.
-Only files prefixed `rdwebapps-` are ever deleted.
+directory. The feed either carries the `.rdp` and icon inline or points to
+them; in the latter case each file is downloaded with the same login cookie.
+It then removes the launchers of applications that disappeared. Only files
+prefixed `rdwebapps-` are ever deleted.
 
 Slugs are derived from the title and stay stable while the resource keeps its
 server ID. A feed without any RemoteApp is treated as an error: the previous
@@ -112,6 +114,8 @@ Details: [`notes/generation.md`](notes/generation.md).
   keeps the password out of the process list.
 - RemoteApps are launched with `/cert:tofu` for the internal broker
   certificate; the certificate is pinned after the first acceptance.
+- The feed login token (`.ASPXAUTH`) is only ever sent back to the feed's own
+  origin, never to another host.
 
 Technical details: [`notes/rdweb-feed.md`](notes/rdweb-feed.md).
 

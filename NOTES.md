@@ -171,7 +171,51 @@ position points to a body that does not begin with `<`.
 ### Open point
 
 The cause of the non-XML answer is not known yet; the next run will show its
-status, content type and beginning.
+status, content type and beginning. Resolved in the next entry.
+
+## 2026-12-06 — Live feed: login token and referenced resources
+
+### Findings
+
+- The feed is reached in three steps: `302` to
+  `/RDWeb/FeedLogin/WebFeedLogin.aspx`, `401` with NTLM there, then `200` with
+  `Content-Type: application/x-msts-webfeed-login` and a token in the body.
+  That token is the `.ASPXAUTH` cookie value, required again for the feed and
+  for every resource file.
+- The live document is a `ResourceCollection` with a UTF-8 BOM, no
+  `Workspace` wrapper, `Title` and `Type` as **attributes**, and **addresses**
+  instead of inline content: `ResourceFile/@URL` for the `.rdp`,
+  `Icons/Icon32/@FileURL` for the PNG. `Type` is `RemoteApp` or `Desktop`.
+
+### What changed
+
+- `FeedSession` keeps the login cookie across requests; `fetch_feed` remains a
+  small wrapper.
+- `parse_feed` handles both schemas (`Workspace` with inline content,
+  `ResourceCollection` with addresses), both roots, and a leading BOM.
+- `materialize_resources` downloads the missing `.rdp` and icon files; it
+  refuses addresses outside the feed's origin and decodes `.rdp` text as UTF-8,
+  UTF-16 or CP1252 depending on the bytes.
+- ICO icons are ignored; PNG icons are checked by signature.
+
+### Verification
+
+- Live refresh: 24 RemoteApps, 24 icons, 1 full desktop skipped, about 15
+  seconds (one request per file).
+- 27 unit tests pass.
+- Launchers, icons and manifest written into the real user directories;
+  `list` shows the 24 applications with their titles.
+
+### Security
+
+The login token is only ever sent back to the feed's own origin; scheme and
+host are checked before any download. It never reaches the manifest, the
+generated files or the messages.
+
+### Next step
+
+`launch`: read the manifest, parse the stored `.rdp` file, build the FreeRDP
+arguments and pass them through `stdin` with `/cert:tofu`.
 
 ## 2026-12-06 — Keyring inspection note
 
