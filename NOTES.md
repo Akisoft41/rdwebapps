@@ -374,3 +374,33 @@ values, and a successful save triggers a refresh immediately.
 ### Next step
 
 Install script and timer.
+
+## 2026-12-07 — Account dialog and session tracking refinements
+
+### Fixed
+
+- **Stale "Running" row**: a FreeRDP child that exited while the management
+  window was open stayed a zombie, and the PID check considered it alive.
+  Zombies are now rejected from their `/proc/<pid>/stat` state, the child is
+  reaped by a daemon thread, and `refresh()` prunes dead markers.
+- **Domain shown twice**: the Account field held `DOMAIN\user` while the
+  Domain field repeated the domain. Account now holds the bare user name; a
+  domain typed in the Account field wins and greys out the Domain field.
+- **Password when only the feed changes**: the stored secret is copied to the
+  new feed when the account is unchanged, instead of asking for the password
+  again.
+
+### Open point
+
+Closing one application reportedly closes the other window too. The client
+starts one FreeRDP connection per application; if both windows disappear, the
+server is hosting both connections in a single Windows session and ends it.
+The client has **no server-side session information**: the feed only publishes
+resources, and querying sessions would require the broker's administrative
+API. Markers track local client processes only.
+
+### Verification
+
+- 50 unit tests, including a real zombie process named `xfreerdp3`.
+- GUI smoke test: account dialog fields (account without domain, domain in its
+  own field), "Running" label and close button, window geometry restore.

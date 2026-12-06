@@ -843,6 +843,14 @@ def find_rdp_client() -> str:
 
 def process_runs_rdp_client(pid: int) -> bool:
     try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    closing = stat.rfind(")")
+    fields = stat[closing + 2 :].split() if closing >= 0 else []
+    if not fields or fields[0] in {"Z", "X", "x"}:
+        return False
+    try:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         return False
@@ -922,6 +930,16 @@ def close_session(slug: str) -> bool:
     return True
 
 
+def prune_sessions() -> None:
+    """Forget markers whose process is gone."""
+    try:
+        paths = list(SESSIONS_DIR.glob("*.json"))
+    except OSError:
+        return
+    for path in paths:
+        session_pid(path.stem)
+
+
 def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
     try:
         process = subprocess.Popen(
@@ -936,6 +954,9 @@ def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
     if process.stdin:
         process.stdin.write("\n".join(args) + "\n")
         process.stdin.close()
+    # Reap the child when it exits, otherwise it stays a zombie while the GUI
+    # process is alive.
+    threading.Thread(target=process.wait, daemon=True).start()
     return process
 
 
@@ -988,13 +1009,29 @@ def save_account_config(
         store_login(feed_url, domain, username, password)
         return
 
+    config = load_config()
     account = account_name(domain, username)
     if lookup_password(account, feed_url) is None:
+        previous_account = account_name(
+            config.get("domain", ""), config.get("username", "")
+        )
+        previous_feed = config.get("feed_url", "")
+        if (
+            previous_feed
+            and previous_account
+            and account.lower() == previous_account.lower()
+        ):
+            secret = lookup_password(
+                previous_account, normalize_feed_url(previous_feed)
+            )
+            if secret is not None:
+                store_login(feed_url, domain, username, secret)
+                return
         fail(
             "no password is stored for this account and feed; "
             "enter the password to save the change"
         )
-    config = load_config()
+
     config.update({"feed_url": feed_url, "domain": domain, "username": username})
     save_config(config)
 
@@ -1104,6 +1141,7 @@ def refresh() -> RefreshResult:
 
         categories = category_token(config)
         write_category_files(category_name(config))
+        prune_sessions()
 
         _, previous = parse_manifest()
         assign_slugs(resources, previous)
@@ -1333,7 +1371,7 @@ def run_gui() -> None:
             labels.pack_start(slug, False, False, 0)
             box.pack_start(labels, True, True, 0)
 
-            self.session_label = Gtk.Label(label="Session open")
+            self.session_label = Gtk.Label(label="Running")
             self.session_label.get_style_context().add_class("dim-label")
             self.session_label.set_no_show_all(True)
 
@@ -1341,7 +1379,7 @@ def run_gui() -> None:
                 "window-close", Gtk.IconSize.BUTTON
             )
             self.close_button.set_relief(Gtk.ReliefStyle.NONE)
-            self.close_button.set_tooltip_text("Close the running session")
+            self.close_button.set_tooltip_text("Close the running application")
             self.close_button.set_no_show_all(True)
             self.close_button.connect("clicked", self.on_close)
 
@@ -1473,7 +1511,7 @@ def run_gui() -> None:
             label = "application" if self.application_count == 1 else "applications"
             text = f"{self.application_count} {label}"
             if open_count:
-                text += f" · {open_count} open"
+                text += f" · {open_count} running"
             self.count_label.set_text(text)
 
         def reload(self) -> None:
@@ -1565,13 +1603,21 @@ def run_gui() -> None:
             feed_entry = Gtk.Entry(text=config.get("feed_url", ""))
             feed_entry.set_width_chars(64)
             feed_entry.set_hexpand(True)
-            account_entry = Gtk.Entry(
-                text=account_name(config.get("domain", ""), config.get("username", ""))
-            )
-            account_entry.set_placeholder_text(r"DOMAIN\user or user@domain")
+            account_entry = Gtk.Entry(text=config.get("username", ""))
+            account_entry.set_placeholder_text(r"user, DOMAIN\user or user@domain")
             account_entry.set_hexpand(True)
             domain_entry = Gtk.Entry(text=config.get("domain", ""))
             domain_entry.set_hexpand(True)
+            domain_entry.set_tooltip_text(
+                "Used when the account has no domain; ignored otherwise"
+            )
+
+            def update_domain_sensitivity(*_args) -> None:
+                text = account_entry.get_text().strip()
+                domain_entry.set_sensitive("\\" not in text and "@" not in text)
+
+            account_entry.connect("changed", update_domain_sensitivity)
+            update_domain_sensitivity()
             password_entry = Gtk.Entry(visibility=False)
             password_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
             password_entry.set_placeholder_text(

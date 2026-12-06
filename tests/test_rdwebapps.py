@@ -13,9 +13,11 @@ import base64
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -643,7 +645,9 @@ class LaunchTests(unittest.TestCase):
             self.spawned["command"] = command
             self.spawned["kwargs"] = kwargs
             self.spawned["stdin"] = FakeStdin()
-            return types.SimpleNamespace(stdin=self.spawned["stdin"], pid=4242)
+            return types.SimpleNamespace(
+                stdin=self.spawned["stdin"], pid=4242, wait=lambda timeout=None: 0
+            )
 
         self.popen = mock.patch.object(rdwebapps.subprocess, "Popen", fake_popen)
         self.popen.start()
@@ -738,6 +742,18 @@ class SessionTests(unittest.TestCase):
     def test_close_unknown_session(self):
         self.assertFalse(rdwebapps.close_session("nope"))
 
+    def test_zombie_is_not_a_running_session(self):
+        binary = Path(self.tempdir.name) / "xfreerdp3"
+        shutil.copy("/bin/sleep", binary)
+        process = subprocess.Popen([str(binary), "30"])
+        try:
+            time.sleep(0.2)
+            process.kill()
+            time.sleep(0.2)
+            self.assertFalse(rdwebapps.process_runs_rdp_client(process.pid))
+        finally:
+            process.wait(timeout=5)
+
 
 class SaveAccountTests(unittest.TestCase):
     def setUp(self):
@@ -788,6 +804,38 @@ class SaveAccountTests(unittest.TestCase):
             "https://other.example.com/RDWeb/Feed/webfeed.aspx",
             self.config()["feed_url"],
         )
+
+    def test_feed_change_reuses_the_previous_secret(self):
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "feed_url": FEED_URL,
+                    "domain": "EXAMPLE",
+                    "username": "alice",
+                    "category": "RemoteApps",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        def lookup(account, feed):
+            if account == r"EXAMPLE\alice" and feed == FEED_URL:
+                return "stored"
+            return None
+
+        with (
+            mock.patch.object(rdwebapps, "lookup_password", side_effect=lookup),
+            mock.patch.object(rdwebapps, "store_login") as store,
+        ):
+            rdwebapps.save_account_config(
+                "https://other.example.com", r"EXAMPLE\alice", "", ""
+            )
+        store.assert_called_once()
+        self.assertEqual(
+            "https://other.example.com/RDWeb/Feed/webfeed.aspx",
+            store.call_args.args[0],
+        )
+        self.assertEqual("stored", store.call_args.args[3])
 
 
 if __name__ == "__main__":
