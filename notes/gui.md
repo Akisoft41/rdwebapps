@@ -15,15 +15,12 @@
 `Double-click` or `Enter` on a row launches the application through the same
 `launch()` used by the command line. Failures appear in the error bar.
 
-A running session is detected from its marker file (see below): the row then
-shows "Running" and a close button that sends `SIGTERM` to the FreeRDP
-process. Sessions started from the menu are picked up too, because the marker
-is written by `launch()` itself. The state is refreshed every four seconds.
-
-"Running" means *this local client process*, not a server-side session: the
-feed does not expose sessions, and several RemoteApps of the same account may
-share one Windows session on the server. What closing one client does to the
-others is decided by the server policy.
+The window does not try to show which applications are open. Each launch
+starts its own FreeRDP connection, but the server may group several RemoteApps
+of the same account in one Windows session, so one connection can display
+windows of applications it did not launch, and closing it closes all of them.
+Window titles are not a reliable mapping. Closing the management window leaves
+the sessions alone.
 
 ## Window state
 
@@ -33,24 +30,6 @@ position is only applied when the window would still intersect a monitor, so
 unplugging a screen does not leave it off-screen. Geometry is captured from
 `configure-event` (client coordinates), because GTK already reports the
 default size during `destroy`.
-
-## Sessions
-
-`launch()` records `{"pid": …, "started": …}` in
-`~/.local/share/rdwebapps/sessions/<slug>.json` right after starting
-FreeRDP. A marker is considered stale and removed when the PID is gone or the
-process is not an `xfreerdp` one (checked through `/proc/<pid>/cmdline` then
-`/proc/<pid>/comm`), and zombie processes are rejected from their
-`/proc/<pid>/stat` state. A process younger than 15 seconds is trusted while
-its command line settles.
-
-The FreeRDP child is reaped by a daemon thread, so it does not stay a zombie
-while the management window is open. Markers of dead sessions are also pruned
-by `refresh()`.
-
-Closing a session sends `SIGTERM` and removes the marker. One session per
-application: launching the same application again replaces the marker, and
-the previous process becomes untracked.
 
 ## Refresh
 
@@ -86,9 +65,7 @@ greyed out in that case).
 
 The window is built and shown against the real display in a smoke test (timed
 main loop): title `RemoteApps`, 24 rows, 24 icons loaded from the PNG files,
-count label `24 applications`. A fake `xfreerdp` process plus its marker makes
-the row show "Running"; the close button sends `SIGTERM` and the marker
-disappears. Resizing and moving the window writes `window.json`, and the next
+count label `24 applications`. Resizing and moving the window writes `window.json`, and the next
 start restores the same geometry. The account dialog is opened with a mocked
 response to check its fields (account without the domain, domain in its own
 field). Interactive behaviour (buttons, launching) is checked by hand; no

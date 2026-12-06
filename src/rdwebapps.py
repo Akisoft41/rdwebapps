@@ -21,7 +21,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -50,7 +49,6 @@ MANIFEST_PATH = DATA_DIR / "manifest.json"
 MENU_PATH = CONFIG_HOME / "menus" / "cinnamon-applications-merged" / f"{APP_ID}.menu"
 DESKTOP_DIRECTORY_PATH = DATA_HOME / "desktop-directories" / f"{APP_ID}.directory"
 WINDOW_STATE_PATH = CONFIG_HOME / APP_ID / "window.json"
-SESSIONS_DIR = DATA_DIR / "sessions"
 
 CATEGORY_KEY = "RDWebApps"
 CATEGORY_NETWORK = "Network"
@@ -841,105 +839,6 @@ def find_rdp_client() -> str:
     fail("xfreerdp3 is not installed (package freerdp3-x11)")
 
 
-def process_runs_rdp_client(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    closing = stat.rfind(")")
-    fields = stat[closing + 2 :].split() if closing >= 0 else []
-    if not fields or fields[0] in {"Z", "X", "x"}:
-        return False
-    try:
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return False
-    if b"xfreerdp" in cmdline:
-        return True
-    try:
-        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return "xfreerdp" in comm
-
-
-def session_path(slug: str) -> Path:
-    return SESSIONS_DIR / f"{slug}.json"
-
-
-def record_session(slug: str, pid: int) -> None:
-    try:
-        write_atomic(
-            session_path(slug),
-            json.dumps(
-                {
-                    "pid": pid,
-                    "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                }
-            )
-            + "\n",
-            0o644,
-        )
-    except OSError as exc:
-        warn(f"cannot record the session of {slug}: {exc}")
-
-
-def session_pid(slug: str) -> int | None:
-    """PID of the running session for this application, if any."""
-    path = session_path(slug)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except (OSError, json.JSONDecodeError):
-        path.unlink(missing_ok=True)
-        return None
-    pid = data.get("pid") if isinstance(data, dict) else None
-    if not isinstance(pid, int):
-        path.unlink(missing_ok=True)
-        return None
-    if process_runs_rdp_client(pid):
-        return pid
-
-    # A just-spawned process may not show its final command line yet.
-    started = data.get("started")
-    if isinstance(started, str) and Path(f"/proc/{pid}").exists():
-        try:
-            age = (
-                datetime.now(timezone.utc) - datetime.fromisoformat(started)
-            ).total_seconds()
-        except ValueError:
-            age = None
-        if age is not None and 0 <= age < 15:
-            return pid
-
-    path.unlink(missing_ok=True)
-    return None
-
-
-def close_session(slug: str) -> bool:
-    pid = session_pid(slug)
-    if pid is None:
-        return False
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError as exc:
-        warn(f"cannot stop the session of {slug}: {exc}")
-        return False
-    session_path(slug).unlink(missing_ok=True)
-    return True
-
-
-def prune_sessions() -> None:
-    """Forget markers whose process is gone."""
-    try:
-        paths = list(SESSIONS_DIR.glob("*.json"))
-    except OSError:
-        return
-    for path in paths:
-        session_pid(path.stem)
-
-
 def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
     try:
         process = subprocess.Popen(
@@ -1141,7 +1040,6 @@ def refresh() -> RefreshResult:
 
         categories = category_token(config)
         write_category_files(category_name(config))
-        prune_sessions()
 
         _, previous = parse_manifest()
         assign_slugs(resources, previous)
@@ -1295,8 +1193,7 @@ def launch(slug: str) -> None:
         config["username"],
         password,
     )
-    process = run_rdp_client(find_rdp_client(), rdp_args)
-    record_session(slug, process.pid)
+    run_rdp_client(find_rdp_client(), rdp_args)
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
@@ -1341,10 +1238,9 @@ def run_gui() -> None:
         return False
 
     class ApplicationRow(Gtk.ListBoxRow):
-        def __init__(self, resource: dict[str, object], window) -> None:
+        def __init__(self, resource: dict[str, object]) -> None:
             super().__init__()
             self.slug = str(resource["slug"])
-            self.window = window
             self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1371,42 +1267,13 @@ def run_gui() -> None:
             labels.pack_start(slug, False, False, 0)
             box.pack_start(labels, True, True, 0)
 
-            self.session_label = Gtk.Label(label="Running")
-            self.session_label.get_style_context().add_class("dim-label")
-            self.session_label.set_no_show_all(True)
-
-            self.close_button = Gtk.Button.new_from_icon_name(
-                "window-close", Gtk.IconSize.BUTTON
-            )
-            self.close_button.set_relief(Gtk.ReliefStyle.NONE)
-            self.close_button.set_tooltip_text("Close the running application")
-            self.close_button.set_no_show_all(True)
-            self.close_button.connect("clicked", self.on_close)
-
-            trailer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            trailer.pack_start(self.session_label, False, False, 0)
-            trailer.pack_start(self.close_button, False, False, 0)
-            box.pack_end(trailer, False, False, 0)
-
             self.add(box)
-
-        def update_session(self) -> bool:
-            running = session_pid(self.slug) is not None
-            self.session_label.set_visible(running)
-            self.close_button.set_visible(running)
-            return running
-
-        def on_close(self, _button) -> None:
-            if not close_session(self.slug):
-                self.window.show_error("No running session for this application")
-            self.window.update_sessions()
 
     class ManagementWindow(Gtk.Window):
         def __init__(self) -> None:
             super().__init__(title="RemoteApps")
             self.set_default_size(640, 560)
             self.set_icon_name("applications-internet")
-            self.application_count = 0
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1462,7 +1329,6 @@ def run_gui() -> None:
             self._geometry: tuple[int, int, int, int] | None = None
             self.connect("configure-event", self.on_configure)
             self.connect("destroy", self.on_destroy)
-            GLib.timeout_add_seconds(4, self.poll_sessions)
 
         def restore_geometry(self) -> None:
             state = load_window_state()
@@ -1499,21 +1365,6 @@ def run_gui() -> None:
         def on_destroy(self, _window) -> None:
             save_window_state(self, self._geometry)
 
-        def poll_sessions(self) -> bool:
-            self.update_sessions()
-            return True
-
-        def update_sessions(self) -> None:
-            open_count = 0
-            for row in self.listbox.get_children():
-                if isinstance(row, ApplicationRow) and row.update_session():
-                    open_count += 1
-            label = "application" if self.application_count == 1 else "applications"
-            text = f"{self.application_count} {label}"
-            if open_count:
-                text += f" · {open_count} running"
-            self.count_label.set_text(text)
-
         def reload(self) -> None:
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
@@ -1529,9 +1380,12 @@ def run_gui() -> None:
             )
 
             for resource in resources:
-                self.listbox.add(ApplicationRow(resource, self))
+                self.listbox.add(ApplicationRow(resource))
 
-            self.application_count = len(resources)
+            count = len(resources)
+            self.count_label.set_text(
+                f"{count} {'application' if count == 1 else 'applications'}"
+            )
             self.status_label.set_text(refresh_time_text(manifest.get("refreshed")))
 
             if not resources:
@@ -1543,7 +1397,6 @@ def run_gui() -> None:
                 self.listbox.add(row)
 
             self.listbox.show_all()
-            self.update_sessions()
             self.info_bar.hide()
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
@@ -1552,8 +1405,6 @@ def run_gui() -> None:
             except AppError as exc:
                 self.show_error(str(exc))
                 return
-            row.update_session()
-            self.update_sessions()
 
         def on_refresh(self, _button) -> None:
             self.refresh_button.set_sensitive(False)

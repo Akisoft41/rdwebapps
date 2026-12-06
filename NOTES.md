@@ -404,3 +404,17 @@ API. Markers track local client processes only.
 - 50 unit tests, including a real zombie process named `xfreerdp3`.
 - GUI smoke test: account dialog fields (account without domain, domain in its
   own field), "Running" label and close button, window geometry restore.
+
+## 2026-12-07 — Session indicators removed
+
+The per-application "Connected" indicator and its close button are removed.
+They tracked the local `xfreerdp` process, but the server hosts several
+RemoteApps of the same account in **one Windows session**: a single connection
+can display windows of applications it did not launch, and closing it closes
+all of them. The published title and the window title differ, so mapping rows
+to windows is not reliable either.
+
+Rather than ship a misleading indicator, the management window now only deals
+with the feed, the launchers and the account. The limitation is recorded in
+`notes/gui.md`. The FreeRDP child is still reaped by a daemon thread so it
+does not linger as a zombie, and `launch` is unchanged otherwise.
