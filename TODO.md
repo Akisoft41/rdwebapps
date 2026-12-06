@@ -8,6 +8,8 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
   `stdin`, `/cert:tofu`
 - [ ] 2026-12-06 — Validate `refresh` against the live server (NTLM handshake,
   302 toward the feed login page)
+- [ ] 2026-12-06 — Diagnose the non-XML answer of the live feed (now reported
+  with status, content type and preview)
 - [ ] 2026-12-06 — End-to-end test on one published application
 
 ## Interface

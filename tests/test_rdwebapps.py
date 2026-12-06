@@ -143,8 +143,14 @@ class FeedTests(unittest.TestCase):
         self.assertIsNone(resources[0]["icon"])
 
     def test_parse_feed_rejects_html(self):
-        with self.assertRaises(SystemExit):
-            rdwebapps.parse_feed(b"<html><body>login</body></html")
+        with self.assertRaises(SystemExit) as raised:
+            rdwebapps.parse_feed(b"<html><body>login</body></html>")
+        self.assertIn("HTML page", str(raised.exception))
+
+    def test_parse_feed_rejects_another_document(self):
+        with self.assertRaises(SystemExit) as raised:
+            rdwebapps.parse_feed(b"<foo/>")
+        self.assertIn("not an RD Web feed", str(raised.exception))
 
     def test_assign_slugs_is_stable_and_unique(self):
         resources = [
@@ -187,7 +193,10 @@ class RefreshTests(unittest.TestCase):
         }
         rdwebapps.lookup_password = lambda account, feed: "secret"
         self.feed = FEED
-        rdwebapps.fetch_feed = lambda feed_url, account, password: self.feed
+        rdwebapps.fetch_feed = lambda feed_url, account, password: self.response(self.feed)
+
+    def response(self, body):
+        return rdwebapps.FeedResponse("200", "text/xml", FEED_URL, body)
 
     def tearDown(self):
         for name, value in self.saved.items():
@@ -265,6 +274,15 @@ class RefreshTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.refresh()
         self.assertEqual(before, rdwebapps.MANIFEST_PATH.read_text(encoding="utf-8"))
+
+    def test_refresh_reports_the_response_when_it_is_not_xml(self):
+        self.feed = b"Access denied"
+        with self.assertRaises(SystemExit) as raised:
+            self.refresh()
+        message = str(raised.exception)
+        self.assertIn("not XML", message)
+        self.assertIn("text/xml", message)
+        self.assertIn("Access denied", message)
 
     def test_list_prints_manifest(self):
         self.refresh()

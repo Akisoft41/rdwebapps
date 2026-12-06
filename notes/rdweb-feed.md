@@ -24,14 +24,35 @@ https://rds.example.com/RDWeb/Feed/webfeed.aspx
 the password out of `argv`:
 
 ```bash
-printf 'url = "%s"\nuser = "%s"\nsilent\nshow-error\nfail\nntlm\nhttp1.1\n' \
-  "$FEED_URL" "$DOMAIN\\$USER:$PASSWORD" | curl -K -
+cat <<'EOF' | curl -K - --output feed.xml --write-out '%{http_code}'
+url = "https://rds.example.com/RDWeb/Feed/webfeed.aspx"
+user = "EXAMPLE\\alice:p@ss"
+header = "Accept: application/xml, text/xml;q=0.9, */*;q=0.1"
+silent
+show-error
+location
+max-redirs = 5
+proto-redir = "=https"
+ntlm
+http1.1
+connect-timeout = 15
+max-time = 60
+EOF
 ```
 
 In a curl configuration file, quoted strings escape `\` and `"`, so those
 characters must be doubled in the account name and password.
 
 `--http1.1` is required: NTLM does not work over HTTP/2.
+
+`--location` is required too: the unauthenticated request is answered with a
+`302` toward `/RDWeb/FeedLogin/WebFeedLogin.aspx`, and that page is where the
+`401` and the NTLM challenge arrive. Without following the redirect, curl
+never sees a challenge.
+
+Redirects are restricted to HTTPS. Statuses are read from `--write-out` while
+the body goes to a temporary file, so a `401` can be reported as such instead
+of looking like a malformed document.
 
 ## Expected feed format
 

@@ -152,6 +152,27 @@ generation of `.rdp` files, icons and launchers.
 `launch`: read the manifest, rebuild the FreeRDP arguments from the stored
 `.rdp` file, pass them through `stdin` with `/cert:tofu`.
 
+## 2026-12-06 — First live run and response diagnostics
+
+The first live `refresh` failed with `invalid feed XML: syntax error: line 1,
+column 0`, without saying what the server had actually returned. The error
+position points to a body that does not begin with `<`.
+
+### What changed
+
+- `fetch_feed` now returns the HTTP status, content type and effective URL
+  along with the body; every parsing error carries that context plus a
+  120-byte preview of the response.
+- A non-XML body gets its own message instead of a bare Expat error.
+- An HTML document, or any root other than `<Workspace>`, is rejected with
+  "not an RD Web feed" instead of being reported as an empty feed.
+- The request sends `Accept: application/xml, text/xml`.
+
+### Open point
+
+The cause of the non-XML answer is not known yet; the next run will show its
+status, content type and beginning.
+
 ## 2026-12-06 — Keyring inspection note
 
 `secret-tool search` prints the secret in clear, exactly like `lookup`; the

@@ -27,6 +27,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 from urllib.parse import urlsplit
@@ -216,6 +217,7 @@ def build_curl_config(feed_url: str, account: str, password: str) -> str:
     lines = [
         f'url = "{curl_escape(feed_url)}"',
         f'user = "{curl_escape(f"{account}:{password}")}"',
+        'header = "Accept: application/xml, text/xml;q=0.9, */*;q=0.1"',
         "silent",
         "show-error",
         "location",
@@ -230,7 +232,29 @@ def build_curl_config(feed_url: str, account: str, password: str) -> str:
     return "\n".join(lines)
 
 
-def fetch_feed(feed_url: str, account: str, password: str) -> bytes:
+@dataclass
+class FeedResponse:
+    status: str
+    content_type: str
+    url: str
+    body: bytes
+
+    def describe(self) -> str:
+        return (
+            f"HTTP {self.status or '?'}, "
+            f"{self.content_type or 'no content type'}, "
+            f"{len(self.body)} bytes, {self.url or 'unknown URL'}"
+        )
+
+
+def preview(data: bytes, limit: int = 120) -> str:
+    text = " ".join(data[:limit].decode("utf-8", errors="replace").split())
+    if len(data) > limit:
+        text += "..."
+    return repr(text)
+
+
+def fetch_feed(feed_url: str, account: str, password: str) -> FeedResponse:
     body_file = tempfile.NamedTemporaryFile(
         prefix="rdwebapps-feed-", suffix=".xml", delete=False
     )
@@ -246,7 +270,7 @@ def fetch_feed(feed_url: str, account: str, password: str) -> bytes:
                     "--output",
                     str(body_path),
                     "--write-out",
-                    "%{http_code}",
+                    "%{http_code}\t%{content_type}\t%{url_effective}",
                 ],
                 input=build_curl_config(feed_url, account, password),
                 text=True,
@@ -260,18 +284,29 @@ def fetch_feed(feed_url: str, account: str, password: str) -> bytes:
             detail = result.stderr.strip() or f"curl exit code {result.returncode}"
             fail(f"cannot reach the feed: {detail}")
 
-        status = result.stdout.strip()
+        meta = result.stdout.rstrip("\n").split("\t")
+        status = meta[0] if meta else ""
+        content_type = meta[1] if len(meta) > 1 else ""
+        effective_url = meta[2] if len(meta) > 2 else ""
+
         if status == "401":
             fail("the server rejected the credentials (HTTP 401); run login again")
         if status == "403":
             fail("the server denied access (HTTP 403)")
         if status != "200":
-            fail(f"unexpected HTTP status: {status or 'none'}")
+            fail(f"unexpected HTTP status: {status or 'none'} from {effective_url or feed_url}")
 
         try:
-            return body_path.read_bytes()
+            body = body_path.read_bytes()
         except OSError as exc:
             fail(f"cannot read the feed response: {exc}")
+
+        return FeedResponse(
+            status=status,
+            content_type=content_type,
+            url=effective_url,
+            body=body,
+        )
     finally:
         body_path.unlink(missing_ok=True)
 
@@ -291,12 +326,19 @@ def child_text(element: ET.Element, name: str) -> str:
     return ""
 
 
-def parse_feed(data: bytes) -> tuple[list[dict[str, object]], int]:
+def parse_feed(data: bytes, context: str = "") -> tuple[list[dict[str, object]], int]:
     """Return (RemoteApp resources, skipped non-RemoteApp resources)."""
+    suffix = f" ({context})" if context else ""
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
-        fail(f"invalid feed XML: {exc} (is the login page returned instead of the feed?)")
+        fail(f"invalid feed XML: {exc}{suffix}; received {preview(data)}")
+
+    root_name = local_name(root.tag).lower()
+    if root_name == "html":
+        fail(f"the server returned an HTML page instead of the feed{suffix}")
+    if root_name != "workspace":
+        fail(f"unexpected document <{root_name}>, not an RD Web feed{suffix}")
 
     resources: list[dict[str, object]] = []
     seen: set[str] = set()
@@ -568,7 +610,12 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
             fail("another refresh is already running")
 
         body = fetch_feed(feed_url, account, password)
-        resources, skipped = parse_feed(body)
+        if not body.body.lstrip().startswith(b"<"):
+            fail(
+                "the server returned something that is not XML "
+                f"({body.describe()}): {preview(body.body)}"
+            )
+        resources, skipped = parse_feed(body.body, body.describe())
         if not resources:
             fail("the feed contains no RemoteApp; nothing changed")
 
