@@ -7,9 +7,10 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP.
 
-**Status: core in progress.** `login`, `refresh`, `list` and `launch` are
-implemented; `gui` is still a skeleton. The feed side is verified against a
-live deployment; the first graphical connection still has to be confirmed.
+**Status: feature complete for daily use.** `login`, `refresh`, `list`,
+`launch` and `gui` are implemented; the install script and the systemd timer
+are still missing. The feed side is verified against a live deployment; the
+first remote desktop connection still has to be confirmed.
 
 ## Background
 
@@ -58,7 +59,7 @@ rdwebapps login --feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
 rdwebapps refresh            # fetch the feed and write the launchers
 rdwebapps list               # known applications
 rdwebapps launch accounting  # opens the RemoteApp in its own window
-rdwebapps gui                # pending
+rdwebapps gui                # GTK3 management window
 ```
 
 `login` asks for what is missing and reads the password on the terminal.
@@ -117,6 +118,14 @@ so the password lives only in the pipe and in FreeRDP's memory. It needs a
 graphical session and refuses to start when `DISPLAY` is unset. Details:
 [`notes/launch.md`](notes/launch.md).
 
+### Management window
+
+`rdwebapps gui` opens a GTK3 window listing the applications from the
+manifest, with a refresh button, an account dialog, the time of the last
+refresh and an error bar. Double-clicking a row launches the application.
+GTK is imported only for this command, so the core stays usable without
+PyGObject. Details: [`notes/gui.md`](notes/gui.md).
+
 ## Decisions
 
 - **Python 3** (standard library) + **PyGObject/GTK3**, no framework.
@@ -151,6 +160,7 @@ generated path to a temporary directory.
 - `TODO.md` — remaining work
 - `notes/configuration.md` — configuration file and keyring layout
 - `notes/generation.md` — slug, files, launchers and purge
+- `notes/gui.md` — management window behaviour
 - `notes/launch.md` — .rdp mapping and FreeRDP invocation
 - `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
 

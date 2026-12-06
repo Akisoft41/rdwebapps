@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -53,8 +54,12 @@ CATEGORY_NETWORK = "Network"
 CATEGORY_DEFAULT = "RemoteApps"
 
 
+class AppError(Exception):
+    """Expected failure, reported without a traceback."""
+
+
 def fail(message: str) -> NoReturn:
-    raise SystemExit(f"{APP_ID}: {message}")
+    raise AppError(message)
 
 
 def warn(message: str) -> None:
@@ -287,6 +292,15 @@ def build_curl_config(
         "",
     ]
     return "\n".join(lines)
+
+
+@dataclass
+class RefreshResult:
+    host: str
+    applications: int
+    icons: int
+    removed: int
+    skipped: int
 
 
 @dataclass
@@ -863,6 +877,16 @@ def read_password(from_stdin: bool) -> str:
     return getpass.getpass("Password: ")
 
 
+def store_login(feed_url: str, domain: str, username: str, password: str) -> None:
+    account = account_name(domain, username)
+    store_password(account, feed_url, password)
+    if lookup_password(account, feed_url) != password:
+        fail("the keyring did not return the stored password")
+    config = load_config()
+    config.update({"feed_url": feed_url, "domain": domain, "username": username})
+    save_config(config)
+
+
 def cmd_login(args: argparse.Namespace) -> None:
     config = load_config()
 
@@ -885,22 +909,19 @@ def cmd_login(args: argparse.Namespace) -> None:
         domain = ask("Domain (optional)", config.get("domain", "")).strip()
     if not username:
         fail("the account name is empty")
-    account = account_name(domain, username)
 
     password = read_password(args.password_stdin)
     if not password:
         fail("the password is empty")
 
-    store_password(account, feed_url, password)
-    if lookup_password(account, feed_url) != password:
-        fail("the keyring did not return the stored password")
-
-    config.update({"feed_url": feed_url, "domain": domain, "username": username})
-    save_config(config)
-    print(f"Stored {account} for {feed_url} in the keyring ({KEYRING_SERVICE}).")
+    store_login(feed_url, domain, username, password)
+    print(
+        f"Stored {account_name(domain, username)} for {feed_url} "
+        f"in the keyring ({KEYRING_SERVICE})."
+    )
 
 
-def cmd_refresh(_args: argparse.Namespace) -> None:
+def refresh() -> RefreshResult:
     config = load_config()
     if not config.get("username"):
         fail("no account configured; run login first")
@@ -1009,19 +1030,31 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
     finally:
         lock.close()
 
-    print(
-        f"Refreshed {len(resources)} "
-        f"{'application' if len(resources) == 1 else 'applications'} from {host}: "
-        f"{icons} {'icon' if icons == 1 else 'icons'}, {removed} removed."
+    return RefreshResult(
+        host=host,
+        applications=len(resources),
+        icons=icons,
+        removed=removed,
+        skipped=skipped,
     )
-    if skipped == 1:
+
+
+def cmd_refresh(_args: argparse.Namespace) -> None:
+    result = refresh()
+    print(
+        f"Refreshed {result.applications} "
+        f"{'application' if result.applications == 1 else 'applications'} "
+        f"from {result.host}: {result.icons} "
+        f"{'icon' if result.icons == 1 else 'icons'}, {result.removed} removed."
+    )
+    if result.skipped == 1:
         print(
             "Skipped 1 published resource that is not a RemoteApp "
             "(full desktops are not supported yet)."
         )
-    elif skipped:
+    elif result.skipped:
         print(
-            f"Skipped {skipped} published resources that are not RemoteApps "
+            f"Skipped {result.skipped} published resources that are not RemoteApps "
             "(full desktops are not supported yet)."
         )
 
@@ -1041,20 +1074,16 @@ def cmd_list(_args: argparse.Namespace) -> None:
         print(f"{item['slug']!s:<{width}}  {item['title']}")
 
 
-def not_implemented(name: str) -> None:
-    raise SystemExit(f"{name}: not implemented yet (see TODO.md)")
-
-
-def cmd_launch(args: argparse.Namespace) -> None:
+def launch(slug: str) -> None:
     manifest, _ = parse_manifest()
     resources = {
         str(item["slug"]): item
         for item in manifest.get("resources", [])
         if isinstance(item, dict) and item.get("slug")
     }
-    resource = resources.get(args.slug)
+    resource = resources.get(slug)
     if resource is None:
-        fail(f"unknown application {args.slug!r}; run refresh then list")
+        fail(f"unknown application {slug!r}; run refresh then list")
 
     rdp_path = DATA_DIR / str(resource.get("rdp_file", ""))
     try:
@@ -1086,8 +1115,288 @@ def cmd_launch(args: argparse.Namespace) -> None:
     run_rdp_client(find_rdp_client(), rdp_args)
 
 
+def cmd_launch(args: argparse.Namespace) -> None:
+    launch(args.slug)
+
+
+def run_gui() -> None:
+    """GTK3 management window; imported lazily to keep the core headless."""
+    try:
+        import gi
+
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import GLib, Gtk
+    except (ImportError, ValueError) as exc:
+        fail(f"GTK3/PyGObject is not available: {exc}")
+
+    if not os.environ.get("DISPLAY"):
+        fail("no X display available; gui needs a graphical session")
+
+    def refresh_time_text(value: object) -> str:
+        if not isinstance(value, str) or not value:
+            return "Never refreshed"
+        try:
+            stamp = datetime.fromisoformat(value).astimezone()
+        except ValueError:
+            return f"Last refresh: {value}"
+        return "Last refresh: " + stamp.strftime("%Y-%m-%d %H:%M")
+
+    class ApplicationRow(Gtk.ListBoxRow):
+        def __init__(self, resource: dict[str, object]) -> None:
+            super().__init__()
+            self.slug = str(resource["slug"])
+            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
+
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            box.set_border_width(8)
+
+            image = Gtk.Image()
+            icon_file = resource.get("icon_file")
+            icon_path = DATA_DIR / str(icon_file) if icon_file else None
+            if icon_path is not None and icon_path.is_file():
+                image.set_from_file(str(icon_path))
+            else:
+                image.set_from_icon_name("applications-internet", Gtk.IconSize.DND)
+            image.set_pixel_size(32)
+            box.pack_start(image, False, False, 0)
+
+            labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            title = Gtk.Label(xalign=0)
+            title.set_markup(
+                f"<b>{GLib.markup_escape_text(str(resource.get('title', self.slug)))}</b>"
+            )
+            slug = Gtk.Label(xalign=0, label=self.slug)
+            slug.get_style_context().add_class("dim-label")
+            labels.pack_start(title, False, False, 0)
+            labels.pack_start(slug, False, False, 0)
+            box.pack_start(labels, True, True, 0)
+
+            self.add(box)
+
+    class ManagementWindow(Gtk.Window):
+        def __init__(self) -> None:
+            super().__init__(title="RemoteApps")
+            self.set_default_size(640, 560)
+            self.set_icon_name("applications-internet")
+            self.set_border_width(0)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.add(outer)
+
+            toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            toolbar.set_border_width(8)
+            outer.pack_start(toolbar, False, False, 0)
+
+            self.refresh_button = Gtk.Button(label="Refresh")
+            self.refresh_button.set_image(
+                Gtk.Image.new_from_icon_name("view-refresh", Gtk.IconSize.BUTTON)
+            )
+            self.refresh_button.set_always_show_image(True)
+            self.refresh_button.connect("clicked", self.on_refresh)
+            toolbar.pack_start(self.refresh_button, False, False, 0)
+
+            self.account_button = Gtk.Button(label="Account…")
+            self.account_button.connect("clicked", self.on_account)
+            toolbar.pack_start(self.account_button, False, False, 0)
+
+            self.count_label = Gtk.Label(xalign=1)
+            self.count_label.get_style_context().add_class("dim-label")
+            toolbar.pack_end(self.count_label, True, True, 0)
+
+            self.info_bar = Gtk.InfoBar()
+            self.info_bar.set_no_show_all(True)
+            self.info_bar.set_show_close_button(True)
+            self.info_label = Gtk.Label(xalign=0, wrap=True)
+            self.info_bar.get_content_area().add(self.info_label)
+            self.info_bar.connect("response", lambda bar, _response: bar.hide())
+            outer.pack_start(self.info_bar, False, False, 0)
+
+            scrolled = Gtk.ScrolledWindow()
+            scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            outer.pack_start(scrolled, True, True, 0)
+
+            self.listbox = Gtk.ListBox()
+            self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.listbox.set_activate_on_single_click(False)
+            self.listbox.connect("row-activated", self.on_row_activated)
+            scrolled.add(self.listbox)
+
+            self.status_label = Gtk.Label(xalign=0)
+            self.status_label.set_margin_start(8)
+            self.status_label.set_margin_end(8)
+            self.status_label.set_margin_top(6)
+            self.status_label.set_margin_bottom(6)
+            self.status_label.get_style_context().add_class("dim-label")
+            outer.pack_start(self.status_label, False, False, 0)
+
+            self.reload()
+
+        def reload(self) -> None:
+            for child in self.listbox.get_children():
+                self.listbox.remove(child)
+
+            manifest, _ = parse_manifest()
+            resources = [
+                item
+                for item in manifest.get("resources", [])
+                if isinstance(item, dict) and item.get("slug")
+            ]
+            resources.sort(
+                key=lambda item: str(item.get("title") or item["slug"]).lower()
+            )
+
+            for resource in resources:
+                self.listbox.add(ApplicationRow(resource))
+
+            count = len(resources)
+            self.count_label.set_text(
+                f"{count} {'application' if count == 1 else 'applications'}"
+            )
+            self.status_label.set_text(refresh_time_text(manifest.get("refreshed")))
+
+            if not resources:
+                row = Gtk.ListBoxRow(selectable=False, activatable=False)
+                label = Gtk.Label(label="No applications yet. Press Refresh.")
+                label.set_margin_top(24)
+                label.set_margin_bottom(24)
+                row.add(label)
+                self.listbox.add(row)
+
+            self.listbox.show_all()
+            self.info_bar.hide()
+
+        def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
+            try:
+                launch(row.slug)
+            except AppError as exc:
+                self.show_error(str(exc))
+
+        def on_refresh(self, _button) -> None:
+            self.refresh_button.set_sensitive(False)
+            self.status_label.set_text("Refreshing…")
+            self.info_bar.hide()
+            threading.Thread(target=self.refresh_worker, daemon=True).start()
+
+        def refresh_worker(self) -> None:
+            try:
+                result = refresh()
+            except AppError as exc:
+                GLib.idle_add(self.refresh_failed, str(exc))
+            else:
+                GLib.idle_add(self.refresh_done, result)
+
+        def refresh_done(self, _result: RefreshResult) -> bool:
+            self.refresh_button.set_sensitive(True)
+            self.reload()
+            return False
+
+        def refresh_failed(self, message: str) -> bool:
+            self.refresh_button.set_sensitive(True)
+            self.status_label.set_text("Refresh failed")
+            self.show_error(message)
+            return False
+
+        def show_error(self, message: str) -> None:
+            self.info_label.set_text(message)
+            self.info_bar.set_message_type(Gtk.MessageType.ERROR)
+            self.info_bar.show_all()
+
+        def on_account(self, _button) -> None:
+            config = load_config()
+
+            dialog = Gtk.Dialog(title="Account", transient_for=self, modal=True)
+            dialog.add_buttons(
+                "Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK
+            )
+            dialog.set_default_response(Gtk.ResponseType.OK)
+
+            grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+            grid.set_border_width(12)
+            dialog.get_content_area().add(grid)
+
+            feed_entry = Gtk.Entry(text=config.get("feed_url", ""))
+            feed_entry.set_hexpand(True)
+            account_entry = Gtk.Entry(
+                text=account_name(config.get("domain", ""), config.get("username", ""))
+            )
+            account_entry.set_placeholder_text(r"DOMAIN\user or user@domain")
+            domain_entry = Gtk.Entry(text=config.get("domain", ""))
+            password_entry = Gtk.Entry(visibility=False)
+            password_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+            password_entry.set_placeholder_text("leave empty to keep the current password")
+            show_password = Gtk.CheckButton(label="Show password")
+            show_password.connect(
+                "toggled",
+                lambda button: password_entry.set_visibility(button.get_active()),
+            )
+
+            controls = [
+                ("Feed URL or host", feed_entry),
+                ("Account", account_entry),
+                ("Domain (optional)", domain_entry),
+                ("Password", password_entry),
+                ("", show_password),
+            ]
+            for index, (label, widget) in enumerate(controls):
+                if label:
+                    grid.attach(Gtk.Label(label=label, xalign=0), 0, index, 1, 1)
+                grid.attach(widget, 1, index, 1, 1)
+                if isinstance(widget, Gtk.Entry):
+                    widget.set_activates_default(True)
+
+            dialog.show_all()
+            response = dialog.run()
+            values = (
+                feed_entry.get_text().strip(),
+                account_entry.get_text().strip(),
+                domain_entry.get_text().strip(),
+                password_entry.get_text(),
+            )
+            dialog.destroy()
+
+            if response != Gtk.ResponseType.OK:
+                return
+            try:
+                self.save_account(*values)
+            except AppError as exc:
+                self.show_error(str(exc))
+                return
+            self.reload()
+            self.status_label.set_text("Account saved. Refresh to apply.")
+
+        def save_account(
+            self, feed: str, account_input: str, domain_input: str, password: str
+        ) -> None:
+            if not account_input:
+                fail("an account is required")
+            feed_url = normalize_feed_url(feed)
+            domain, username = split_account(account_input)
+            if domain_input and not domain:
+                domain = domain_input
+            if not username:
+                fail("the account name is empty")
+
+            if password:
+                store_login(feed_url, domain, username, password)
+                return
+
+            account = account_name(domain, username)
+            if lookup_password(account, feed_url) is None:
+                fail("a password is required for this account")
+            config = load_config()
+            config.update(
+                {"feed_url": feed_url, "domain": domain, "username": username}
+            )
+            save_config(config)
+
+    window = ManagementWindow()
+    window.connect("destroy", Gtk.main_quit)
+    window.show_all()
+    Gtk.main()
+
+
 def cmd_gui(_args: argparse.Namespace) -> None:
-    not_implemented("gui")
+    run_gui()
 
 
 # --- Command line -----------------------------------------------------------
@@ -1131,7 +1440,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except AppError as exc:
+        raise SystemExit(f"{APP_ID}: {exc}")
+    except KeyboardInterrupt:
+        raise SystemExit(130)
 
 
 if __name__ == "__main__":

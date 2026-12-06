@@ -117,7 +117,7 @@ class FeedTests(unittest.TestCase):
             "https://rds.example.com/other",
             "https://rds.example.com/RDWeb?x=1",
         ]:
-            with self.assertRaises(SystemExit, msg=value):
+            with self.assertRaises(rdwebapps.AppError, msg=value):
                 rdwebapps.normalize_feed_url(value)
 
     def test_split_account(self):
@@ -172,12 +172,12 @@ class FeedTests(unittest.TestCase):
         self.assertIsNone(resources[0]["icon"])
 
     def test_parse_feed_rejects_html(self):
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(rdwebapps.AppError) as raised:
             rdwebapps.parse_feed(b"<html><body>login</body></html>")
         self.assertIn("HTML page", str(raised.exception))
 
     def test_parse_feed_rejects_another_document(self):
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(rdwebapps.AppError) as raised:
             rdwebapps.parse_feed(b"<foo/>")
         self.assertIn("not an RD Web feed", str(raised.exception))
 
@@ -335,7 +335,7 @@ class FeedLoginTests(unittest.TestCase):
             )
 
         with mock.patch.object(rdwebapps, "curl_get", fake_curl_get):
-            with self.assertRaises(SystemExit) as raised:
+            with self.assertRaises(rdwebapps.AppError) as raised:
                 rdwebapps.FeedSession(FEED_URL, "alice", "secret").load()
         self.assertIn("refused the feed login token", str(raised.exception))
 
@@ -344,7 +344,7 @@ class FeedLoginTests(unittest.TestCase):
             return rdwebapps.FeedResponse("401", "text/html", feed_url, b"")
 
         with mock.patch.object(rdwebapps, "curl_get", fake_curl_get):
-            with self.assertRaises(SystemExit) as raised:
+            with self.assertRaises(rdwebapps.AppError) as raised:
                 rdwebapps.FeedSession(FEED_URL, "alice", "secret").load()
         self.assertIn("HTTP 401", str(raised.exception))
 
@@ -474,6 +474,14 @@ class RefreshTests(unittest.TestCase):
         )
         self.assertIn("Categories=Network;", desktop)
 
+    def test_refresh_returns_counts(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = rdwebapps.refresh()
+        self.assertEqual(2, result.applications)
+        self.assertEqual(1, result.icons)
+        self.assertEqual(1, result.skipped)
+        self.assertEqual("rds.example.com", result.host)
+
     def test_refresh_removes_icon_when_the_feed_drops_it(self):
         self.refresh()
         self.feed = make_feed(make_app("res-1", "Comptabilit\u00e9", "acc"))
@@ -489,13 +497,13 @@ class RefreshTests(unittest.TestCase):
         self.refresh()
         before = rdwebapps.MANIFEST_PATH.read_text(encoding="utf-8")
         self.feed = make_feed()
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(rdwebapps.AppError):
             self.refresh()
         self.assertEqual(before, rdwebapps.MANIFEST_PATH.read_text(encoding="utf-8"))
 
     def test_refresh_reports_the_response_when_it_is_not_xml(self):
         self.feed = b"Access denied"
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(rdwebapps.AppError) as raised:
             self.refresh()
         message = str(raised.exception)
         self.assertIn("not XML", message)
@@ -569,7 +577,7 @@ class LaunchArgumentTests(unittest.TestCase):
 
     def test_remoteapp_without_program_is_an_error(self):
         values = {"full address": "broker.example.com", "remoteapplicationmode": "1"}
-        with self.assertRaises(SystemExit):
+        with self.assertRaises(rdwebapps.AppError):
             rdwebapps.build_launch_args(values, "", "alice", "secret")
 
 
@@ -660,15 +668,36 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(self.spawned["stdin"].closed)
 
     def test_launch_unknown_application(self):
-        with self.assertRaises(SystemExit) as raised:
+        with self.assertRaises(rdwebapps.AppError) as raised:
             rdwebapps.cmd_launch(argparse.Namespace(slug="missing"))
         self.assertIn("unknown application", str(raised.exception))
 
     def test_launch_without_display(self):
         with mock.patch.dict("os.environ", {}, clear=True):
-            with self.assertRaises(SystemExit) as raised:
+            with self.assertRaises(rdwebapps.AppError) as raised:
                 rdwebapps.cmd_launch(argparse.Namespace(slug="calculator"))
         self.assertIn("no X display", str(raised.exception))
+
+
+class StoreLoginTests(unittest.TestCase):
+    def test_store_login_keeps_other_configuration_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = Path(tmp) / "config.json"
+            config_path.write_text(
+                json.dumps({"category": "RemoteApps"}), encoding="utf-8"
+            )
+            with (
+                mock.patch.object(rdwebapps, "CONFIG_PATH", config_path),
+                mock.patch.object(rdwebapps, "store_password"),
+                mock.patch.object(rdwebapps, "lookup_password", return_value="secret"),
+            ):
+                rdwebapps.store_login(FEED_URL, "EXAMPLE", "alice", "secret")
+
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual("RemoteApps", config["category"])
+            self.assertEqual(FEED_URL, config["feed_url"])
+            self.assertEqual("EXAMPLE", config["domain"])
+            self.assertEqual("alice", config["username"])
 
 
 if __name__ == "__main__":

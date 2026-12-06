@@ -6,12 +6,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 - [ ] 2026-12-06 — End-to-end test on one published application
 
-## Interface
-
-- [ ] 2026-12-06 — GTK3 window: application list with icons, refresh, last
-  synchronization status, account dialog
-- [ ] 2026-12-06 — Error banner (rejected credentials, unreachable server)
-
 ## Integration
 
 - [ ] 2026-12-06 — Install script: `~/.local/bin` link, systemd user units,

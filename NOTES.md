@@ -109,6 +109,13 @@ anywhere.
 `refresh`: NTLM request through `curl -K -`, XML parsing on local names,
 generation of `.rdp` files, icons and launchers.
 
+## 2026-12-06 — Keyring inspection note
+
+`secret-tool search` prints the secret in clear, exactly like `lookup`; the
+earlier advice to use it for a harmless check was wrong. `notes/configuration.md`
+now shows a metadata-only command (`grep -v '^secret = '`) and mentions
+Seahorse for a graphical view. No code change.
+
 ## 2026-12-06 — refresh, generation and list
 
 ### What changed
@@ -293,9 +300,36 @@ GTK3 management window.
 
 GTK3 management window.
 
-## 2026-12-06 — Keyring inspection note
+## 2026-12-06 — GTK3 management window
 
-`secret-tool search` prints the secret in clear, exactly like `lookup`; the
-earlier advice to use it for a harmless check was wrong. `notes/configuration.md`
-now shows a metadata-only command (`grep -v '^secret = '`) and mentions
-Seahorse for a graphical view. No code change.
+### What changed
+
+- `gui` implemented: toolbar with Refresh and Account, application list with
+  icons, last refresh time, error bar; a row launches the application.
+- GTK is imported inside `run_gui` only, so the core still runs without
+  PyGObject.
+- Core split for reuse: `refresh()` returns a `RefreshResult`, `launch(slug)`
+  and `store_login()` are callable without the command line. Errors now raise
+  `AppError`; `main()` turns it into the usual `rdwebapps: …` message.
+
+### Decisions
+
+- Refresh runs in a worker thread; results come back through `GLib.idle_add`.
+- An empty password in the account dialog keeps the stored secret; saving only
+  rewrites the configuration in that case.
+- Row activation launches; no per-row buttons.
+- The window is deliberately not a hidden refresh daemon: the timer will do
+  that part.
+
+### Verification
+
+- 42 unit tests pass.
+- The window was constructed against display `:0` with a timed main loop:
+  title `RemoteApps`, 24 rows, 24 icons with a pixbuf, count label
+  `24 applications`.
+- Interactive checks (Refresh, Account dialog, launching) remain manual; the
+  automated environment has no display.
+
+### Next step
+
+Install script: `~/.local/bin` link, systemd user units, timer activation.
