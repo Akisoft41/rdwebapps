@@ -58,10 +58,10 @@ anywhere.
   aliases.
 - Commit messages in English, consistent with the repository language.
 - Launcher purge only ever touches files prefixed `rdwebapps-`.
+- **Repository layout**: `Akisoft41/rdwebapps`, public, single initial
+  commit. The short design history is not kept; this journal replaces it.
 
 ### Open points
 
-- The GitHub repository still carries the old name; renaming leaves a
-  redirect and requires updating the remote URL.
 - One feed per configuration for now; multiple subscriptions are not
   supported yet.

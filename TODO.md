@@ -29,11 +29,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
   new acceptance)
 - [ ] 2026-12-06 — Check the purge when an application is removed server-side
 
-## Maintenance
-
-- [ ] 2026-12-06 — Rename the GitHub repository to `rdwebapps` and update the
-  remote URL
-
 ## To decide
 
 - [ ] 2026-12-06 — Should full desktops be exposed too when the feed
