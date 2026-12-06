@@ -4,12 +4,10 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 ## Core
 
-- [ ] 2026-12-06 — `refresh`: NTLM request for the feed through `curl -K -`,
-  XML parsing, extraction of `Title`, `RDPFileContents`, `IconContents`
-- [ ] 2026-12-06 — Generation: `.rdp` files, PNG icons, `.desktop` entries,
-  manifest, purge of applications that disappeared
 - [ ] 2026-12-06 — `launch`: build the FreeRDP arguments, pass them through
   `stdin`, `/cert:tofu`
+- [ ] 2026-12-06 — Validate `refresh` against the live server (NTLM handshake,
+  302 toward the feed login page)
 - [ ] 2026-12-06 — End-to-end test on one published application
 
 ## Interface
@@ -31,4 +29,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 - [ ] 2026-12-06 — Should full desktops be exposed too when the feed
   publishes them, or RemoteApps only?
+- [ ] 2026-12-06 — Support non-PNG icon payloads if a deployment sends them
+  (currently ignored with a warning)
 - [ ] 2026-12-06 — Refresh timer frequency (daily?)

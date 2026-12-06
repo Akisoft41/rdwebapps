@@ -1,0 +1,102 @@
+# Generation, manifest and purge
+
+`refresh` turns a feed into files. Everything below is written by that
+command only.
+
+## Manifest
+
+`~/.local/share/rdwebapps/manifest.json` (or under `$XDG_DATA_HOME`), mode
+`0644`. It records what was generated, so `list` and `launch` work without
+fetching the feed again, and so a later refresh knows what to remove.
+
+```json
+{
+  "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
+  "refreshed": "2026-12-06T20:15:00+00:00",
+  "resources": [
+    {
+      "id": "0f2c...",
+      "slug": "accounting",
+      "title": "Accounting",
+      "type": "Microsoft.RemoteApp",
+      "rdp_file": "accounting.rdp",
+      "icon_file": "icons/accounting.png",
+      "desktop_file": "rdwebapps-accounting.desktop"
+    }
+  ]
+}
+```
+
+A missing or unreadable manifest is not fatal: it is ignored with a warning
+and everything is regenerated from the feed.
+
+## Slugs
+
+- Derived from the title: NFKD, non-ASCII removed, lowercase, runs of other
+  characters replaced by `-`, trimmed, at most 48 characters.
+- **Stable while the resource keeps its server ID**: a renamed application
+  keeps its slug, so the launcher identity does not move.
+- Collisions across resources get `-2`, `-3`, …
+- A title with no ASCII alphanumerics (for example Japanese) falls back to
+  `app`, then `app-2`, …
+
+## Files
+
+Per RemoteApp:
+
+| File | Content |
+|---|---|
+| `<slug>.rdp` | `RDPFileContents` as published, trailing newline ensured |
+| `icons/<slug>.png` | `IconContents` decoded, only if it carries a PNG signature |
+| `rdwebapps-<slug>.desktop` | launcher, template below |
+
+Launcher template:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Accounting
+Comment=RemoteApp published by rds.example.com
+Exec="/home/alice/rdwebapps/src/rdwebapps.py" launch accounting
+Icon=/home/alice/.local/share/rdwebapps/icons/accounting.png
+Terminal=false
+Categories=Network;
+StartupNotify=true
+X-RDWebApps-ResourceId=0f2c...
+```
+
+`Exec` uses the **absolute path of the running program**, resolved from
+`sys.argv[0]`. Launchers therefore work from a source checkout as well as
+after installation, and a moved checkout is fixed by the next refresh.
+`Name`, `Comment` and `Exec` are escaped according to the Desktop Entry
+specification. The `Icon=` line is omitted when the feed has no usable icon.
+
+All files are written atomically (temporary file, `fsync`, `os.replace`), so
+an interrupted refresh never leaves a truncated launcher.
+
+## Purge
+
+Two passes, both limited to what this program generated:
+
+1. **Manifest**: every resource present in the previous manifest and absent
+   from the new feed loses its `.rdp`, icon and `.desktop` file.
+2. **Orphans**: any `rdwebapps-*.desktop` in the applications directory that
+   is not part of the new manifest is removed. This covers a lost manifest and
+   interrupted runs; the prefix keeps user-made launchers out of reach.
+
+`IconContents` disappearing from the feed also removes the stale icon file.
+
+A feed carrying **no RemoteApp at all** is an error: the command fails before
+touching anything, so a permission regression or a login page cannot empty the
+menu.
+
+## Concurrency
+
+`~/.local/share/rdwebapps/.refresh.lock` is held with `flock` for the whole
+refresh. A second refresh (timer and manual run) fails immediately instead of
+interleaving writes.
+
+## Skipped resources
+
+Resources whose type is not `Microsoft.RemoteApp` (full desktops) are counted
+and reported, then ignored. See the open question in `TODO.md`.

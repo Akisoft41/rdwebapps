@@ -109,6 +109,49 @@ anywhere.
 `refresh`: NTLM request through `curl -K -`, XML parsing on local names,
 generation of `.rdp` files, icons and launchers.
 
+## 2026-12-06 — refresh, generation and list
+
+### What changed
+
+- `refresh` implemented: NTLM request through `curl -K -`, XML parsing on
+  local names (namespace optional), slugs, `.rdp` files, PNG icons, `.desktop`
+  launchers, manifest and purge.
+- `list` implemented: reads the manifest, prints slug and title.
+- A unittest suite (15 tests) runs against a synthetic feed, without network,
+  keyring or real user directories.
+
+### Decisions
+
+- **Redirects are followed** (`--location`, https only): the unauthenticated
+  request is answered with a 302 toward the feed login page, and the NTLM
+  challenge arrives there. Without `--location`, curl would never see it.
+- **Launchers use the absolute path of the program** (resolved from
+  `sys.argv[0]`) rather than a bare `rdwebapps`, so they work from a checkout
+  before the install script exists; every refresh rewrites them.
+- **Empty feed is a failure**, not an empty menu: the previous state is kept.
+- **PNG icons only**, checked by signature; anything else is ignored with a
+  warning rather than written under a false extension.
+- **Purge is prefix-scoped**: manifest entries plus orphan
+  `rdwebapps-*.desktop` files; nothing else is touched.
+- **One refresh at a time**: `flock` on `.refresh.lock`.
+- Non-RemoteApp resources (full desktops) are counted and skipped.
+
+### Verification
+
+- 15 unit tests pass: normalization, account parsing, curl escaping, parsing
+  with and without namespace, invalid icon, HTML response, slug collisions and
+  stability, generation, slug preservation across a title change, purge of
+  removed apps and orphan launchers, icon removal, empty-feed safety, `list`
+  output.
+- The HTTP side (NTLM handshake, 302 toward the login page) has **not** been
+  run against a live server yet; it follows the documented behaviour and is
+  the first thing to validate on the test deployment.
+
+### Next step
+
+`launch`: read the manifest, rebuild the FreeRDP arguments from the stored
+`.rdp` file, pass them through `stdin` with `/cert:tofu`.
+
 ## 2026-12-06 — Keyring inspection note
 
 `secret-tool search` prints the secret in clear, exactly like `lookup`; the

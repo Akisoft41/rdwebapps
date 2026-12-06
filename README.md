@@ -7,8 +7,9 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP.
 
-**Status: core in progress.** `login` is implemented; `refresh`, `launch`,
-`list` and `gui` are still skeletons.
+**Status: core in progress.** `login`, `refresh` and `list` are implemented;
+`launch` and `gui` are still skeletons. The feed request has been exercised
+against recorded feeds only, not yet against a live server.
 
 ## Background
 
@@ -25,7 +26,7 @@ through FreeRDP.
 - Behaviour described in these documents was verified against a live RD Web
   deployment.
 
-## Planned architecture
+## Architecture
 
 | Item | Location |
 |---|---|
@@ -33,6 +34,7 @@ through FreeRDP.
 | Configuration (account, feed URL) | `~/.config/rdwebapps/config.json` |
 | Password | gnome-keyring, service `rdwebapps` |
 | `.rdp` files | `~/.local/share/rdwebapps/*.rdp` |
+| Manifest | `~/.local/share/rdwebapps/manifest.json` |
 | Icons | `~/.local/share/rdwebapps/icons/` |
 | Launchers | `~/.local/share/applications/rdwebapps-*.desktop` |
 | Refresh | systemd user timer |
@@ -52,7 +54,8 @@ Present or available in APT on Debian/Ubuntu derivatives:
 ```bash
 rdwebapps login --feed rds.example.com --user 'EXAMPLE\alice'
 rdwebapps login --feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
-rdwebapps refresh            # pending
+rdwebapps refresh            # fetch the feed and write the launchers
+rdwebapps list               # known applications
 rdwebapps launch accounting  # pending
 rdwebapps gui                # pending
 ```
@@ -84,6 +87,19 @@ The password lives in gnome-keyring under the service `rdwebapps`, scoped per
 account and feed. The secret is read back after storing, so a broken keyring
 fails at login instead of at the first refresh.
 
+### Generated files
+
+`refresh` writes, per RemoteApp: `<slug>.rdp`, `icons/<slug>.png` when the
+feed provides one, and `rdwebapps-<slug>.desktop` in the applications
+directory. It then removes the launchers of applications that disappeared.
+Only files prefixed `rdwebapps-` are ever deleted.
+
+Slugs are derived from the title and stay stable while the resource keeps its
+server ID. A feed without any RemoteApp is treated as an error: the previous
+state is left untouched rather than emptying the menu.
+
+Details: [`notes/generation.md`](notes/generation.md).
+
 ## Decisions
 
 - **Python 3** (standard library) + **PyGObject/GTK3**, no framework.
@@ -99,11 +115,21 @@ fails at login instead of at the first refresh.
 
 Technical details: [`notes/rdweb-feed.md`](notes/rdweb-feed.md).
 
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+No network, no keyring and no real user directory: the tests redirect every
+generated path to a temporary directory.
+
 ## Documentation
 
 - `NOTES.md` — decision log
 - `TODO.md` — remaining work
 - `notes/configuration.md` — configuration file and keyring layout
+- `notes/generation.md` — slug, files, launchers and purge
 - `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
 
 ## License
