@@ -129,7 +129,11 @@ def account_name(domain: str, username: str) -> str:
 # --- Keyring ----------------------------------------------------------------
 
 
-def keyring_attributes(account: str, feed_url: str) -> list[str]:
+def keyring_attributes() -> list[str]:
+    return ["service", KEYRING_SERVICE]
+
+
+def legacy_keyring_attributes(account: str, feed_url: str) -> list[str]:
     return ["service", KEYRING_SERVICE, "account", account, "feed", feed_url]
 
 
@@ -146,12 +150,13 @@ def secret_tool(*args: str, secret: str | None = None) -> subprocess.CompletedPr
         fail("secret-tool is not installed (package libsecret-tools)")
 
 
-def store_password(account: str, feed_url: str, password: str) -> None:
-    label = f"{APP_ID}: {account} @ {feed_url}"
+def store_password(password: str, account: str = "") -> None:
+    """Store the password alone; everything else lives in config.json."""
+    label = f"{APP_ID}: {account}" if account else APP_ID
     result = secret_tool(
         "store",
         f"--label={label}",
-        *keyring_attributes(account, feed_url),
+        *keyring_attributes(),
         secret=password,
     )
     if result.returncode != 0:
@@ -159,11 +164,20 @@ def store_password(account: str, feed_url: str, password: str) -> None:
         fail(f"cannot store the password in the keyring: {detail}")
 
 
-def lookup_password(account: str, feed_url: str) -> str | None:
-    result = secret_tool("lookup", *keyring_attributes(account, feed_url))
+def lookup_password(account: str = "", feed_url: str = "") -> str | None:
+    result = secret_tool("lookup", *keyring_attributes())
     if result.returncode != 0:
         return None
-    return result.stdout.rstrip("\n")
+    secret = result.stdout.rstrip("\n")
+
+    # Older versions also stored account and feed as attributes. Re-store the
+    # secret with the single key so those attributes disappear.
+    if account and feed_url:
+        legacy = legacy_keyring_attributes(account, feed_url)
+        if secret_tool("lookup", *legacy).returncode == 0:
+            store_password(secret, account)
+            secret_tool("clear", *legacy)
+    return secret
 
 
 # --- Files ------------------------------------------------------------------
@@ -290,6 +304,10 @@ def build_curl_config(
         "http1.1",
         "connect-timeout = 15",
         "max-time = 60",
+        "retry = 3",
+        "retry-delay = 2",
+        "retry-connrefused",
+        "retry-max-time = 120",
         "",
     ]
     return "\n".join(lines)
@@ -481,7 +499,7 @@ def curl_get(
 
         if result.returncode != 0:
             detail = result.stderr.strip() or f"curl exit code {result.returncode}"
-            fail(f"cannot reach the feed: {detail}")
+            fail(f"cannot reach {feed_url}: {detail}")
 
         meta = result.stdout.rstrip("\n").split("\t")
         status = meta[0] if meta else ""
@@ -827,6 +845,20 @@ def build_launch_args(
     if load_balance:
         args.append(f"/load-balance-info:{load_balance}")
 
+    if values.get("redirectclipboard", "1") == "1":
+        args.append("+clipboard")
+    else:
+        args.append("-clipboard")
+
+    if values.get("redirectprinters") == "1":
+        args.append("/printer")
+
+    if values.get("redirectdrives") == "1":
+        if "*" in values.get("drivestoredirect", ""):
+            args.append("+drives")
+        else:
+            args.append("+home-drive")
+
     args.append("/cert:tofu")
     return args
 
@@ -883,7 +915,7 @@ def read_password(from_stdin: bool) -> str:
 
 def store_login(feed_url: str, domain: str, username: str, password: str) -> None:
     account = account_name(domain, username)
-    store_password(account, feed_url, password)
+    store_password(password, account)
     if lookup_password(account, feed_url) != password:
         fail("the keyring did not return the stored password")
     config = load_config()
@@ -911,24 +943,8 @@ def save_account_config(
     config = load_config()
     account = account_name(domain, username)
     if lookup_password(account, feed_url) is None:
-        previous_account = account_name(
-            config.get("domain", ""), config.get("username", "")
-        )
-        previous_feed = config.get("feed_url", "")
-        if (
-            previous_feed
-            and previous_account
-            and account.lower() == previous_account.lower()
-        ):
-            secret = lookup_password(
-                previous_account, normalize_feed_url(previous_feed)
-            )
-            if secret is not None:
-                store_login(feed_url, domain, username, secret)
-                return
         fail(
-            "no password is stored for this account and feed; "
-            "enter the password to save the change"
+            "no password is stored; enter the password to save the configuration"
         )
 
     config.update({"feed_url": feed_url, "domain": domain, "username": username})

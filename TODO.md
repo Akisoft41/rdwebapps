@@ -23,7 +23,7 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
   publishes them, or RemoteApps only?
 - [ ] 2026-12-06 — Support non-PNG icon payloads if a deployment sends them
   (currently ignored with a warning)
-- [ ] 2026-12-06 — Forward the clipboard, drive and printer redirections
-  found in the `.rdp` file (currently ignored)
+- [ ] 2026-12-07 — Investigate server-side session awareness (list open
+  sessions, reconnect a locally closed one) through the broker API — later
 - [ ] 2026-12-06 — Allow gateway credentials distinct from the account
 - [ ] 2026-12-06 — Refresh timer frequency (daily?)

@@ -53,16 +53,19 @@ The keyring account is `DOMAIN\user`, or the bare user name without a domain.
 
 ## Keyring
 
-`secret-tool` attributes:
+One entry only, holding just the password:
 
 | Attribute | Value |
 |---|---|
 | `service` | `rdwebapps` |
-| `account` | `DOMAIN\user` |
-| `feed` | normalized feed URL |
 
-The feed is part of the attributes so the same account can be stored for two
-different servers.
+The account and the feed live in `config.json`, not in the keyring, so
+changing either of them keeps the password. The label is
+`rdwebapps: DOMAIN\user`, for readability in Seahorse.
+
+Older versions keyed the entry by account and feed. `lookup_password` finds
+such an entry once, copies it under the new single key and clears the old one
+on first use.
 
 The password is written on `secret-tool store`'s standard input, never on its
 command line. After storing, `login` reads the secret back with
@@ -82,11 +85,10 @@ never contain a newline (the input is read line by line), so filtering that
 single line is enough. In a graphical session, Seahorse ("Passwords and
 Keys") shows the same metadata and only reveals the secret on request.
 
-Remove an entry:
+Remove the entry:
 
 ```bash
-secret-tool clear service rdwebapps account 'EXAMPLE\alice' \
-  feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+secret-tool clear service rdwebapps
 ```
 
 ## Menu category

@@ -26,6 +26,9 @@ Nothing is fetched from the network at launch time.
 | `remoteapplicationcmdline` | `cmd:<command>` inside `/app:` |
 | `remoteapplicationname` | `name:<display name>` inside `/app:` |
 | `loadbalanceinfo` | `/load-balance-info:<value>` |
+| `redirectclipboard` | `+clipboard`, or `-clipboard` when `0` |
+| `redirectprinters` | `/printer` (default printer) |
+| `redirectdrives` + `drivestoredirect` | `+drives` when all drives, `+home-drive` otherwise |
 | — | `/cert:tofu` |
 
 The gateway reuses the account credential; a deployment needing distinct
@@ -54,8 +57,12 @@ with an explicit message instead of a FreeRDP failure.
 - `/app:` values cannot contain commas; gateway values escape `,`, `"` and
   `\` with a backslash.
 
-## Not forwarded yet
+## Redirections
 
-The `.rdp` also carries drive, printer, clipboard, smart-card and multi-monitor
-redirections. They are ignored for now: `launch` only builds a working
-connection. See `TODO.md`.
+Clipboard, default printer and local drives follow the `.rdp` file. FreeRDP
+3.33 uses `+clipboard`/`-clipboard`, `/printer` for the default printer, and
+`+drives` for all mount points (`drivestoredirect:s:*`). A specific drive list
+falls back to `+home-drive`, since Windows drive letters have no meaning here.
+
+Smart cards, serial/parallel ports, USB devices and multi-monitor are still
+ignored.

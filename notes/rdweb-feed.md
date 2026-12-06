@@ -55,6 +55,10 @@ ntlm
 http1.1
 connect-timeout = 15
 max-time = 60
+retry = 3
+retry-delay = 2
+retry-connrefused
+retry-max-time = 120
 EOF
 ```
 
@@ -62,6 +66,9 @@ In a curl configuration file, quoted strings escape `\` and `"`, so those
 characters must be doubled in the account name and password.
 
 `--http1.1` is required: NTLM does not work over HTTP/2.
+
+Transient connection timeouts are retried (`retry = 3`, two seconds apart):
+the perimeter occasionally drops rapid new connections during a refresh.
 
 `--location` is required too: the unauthenticated request is answered with a
 `302` toward `/RDWeb/FeedLogin/WebFeedLogin.aspx`, and that page is where the

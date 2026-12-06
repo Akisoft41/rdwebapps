@@ -418,3 +418,37 @@ Rather than ship a misleading indicator, the management window now only deals
 with the feed, the launchers and the account. The limitation is recorded in
 `notes/gui.md`. The FreeRDP child is still reaped by a daemon thread so it
 does not linger as a zombie, and `launch` is unchanged otherwise.
+
+## 2026-12-07 — Password-only keyring and redirections
+
+### What changed
+
+- The keyring holds a **single entry** (`service=rdwebapps`) containing the
+  password alone. The account and feed stay in `config.json`, so changing
+  either keeps the password; the previous "copy the secret to the new feed"
+  branch is gone. Entries keyed by account and feed are migrated on first
+  lookup: the secret is copied under the single key and the old entry cleared.
+- `launch` forwards the redirections found in the `.rdp`: clipboard
+  (`+clipboard`, or `-clipboard` when `0`), default printer (`/printer`) and
+  local drives (`+drives` for all mount points, `+home-drive` otherwise).
+
+### Notes
+
+- Server-side session awareness (list open sessions, reconnect a locally
+  closed one) is possible in principle through broker APIs — the Windows
+  clients do it — but is out of scope for now and recorded in `TODO.md`.
+
+### Verification
+
+- 48 unit tests, including the legacy keyring migration with a fake
+  `secret-tool` and the three credential branches.
+- The generated argument list parses in `xfreerdp3` without a display.
+
+### Follow-up
+
+The first refresh after the keyring change hit intermittent connect timeouts
+(`curl (28)`) on the feed and on resource downloads, while the same requests
+succeeded moments later. The curl configuration now retries transient errors
+three times, two seconds apart (`retry`, `retry-delay`, `retry-connrefused`,
+`retry-max-time`). The next refresh completed (24 applications, 24 icons,
+about 45 s because of the retries).

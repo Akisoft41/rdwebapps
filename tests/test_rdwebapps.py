@@ -533,6 +533,9 @@ remoteapplicationname:s:Calculator
 loadbalanceinfo:s:tsv://MS Terminal Services Plugin.1.Example
 alternate shell:s:||calc (1)
 redirectclipboard:i:1
+redirectprinters:i:1
+redirectdrives:i:1
+drivestoredirect:s:*
 """
 
 
@@ -555,10 +558,31 @@ class LaunchArgumentTests(unittest.TestCase):
                 "/gateway:g:rds.example.com,u:alice,d:EXAMPLE,p:secret,usage-method:2",
                 "/app:program:||calc (1),cmd:/u finance.mdb,name:Calculator",
                 "/load-balance-info:tsv://MS Terminal Services Plugin.1.Example",
+                "+clipboard",
+                "/printer",
+                "+drives",
                 "/cert:tofu",
             ],
             args,
         )
+
+    def test_redirections_follow_the_rdp_file(self):
+        values = {"full address": "broker.example.com"}
+        args = rdwebapps.build_launch_args(values, "", "alice", "secret")
+        self.assertIn("+clipboard", args)
+        self.assertNotIn("/printer", args)
+        self.assertNotIn("+drives", args)
+
+        values.update(
+            {
+                "redirectclipboard": "0",
+                "redirectdrives": "1",
+                "drivestoredirect": "C:",
+            }
+        )
+        args = rdwebapps.build_launch_args(values, "", "alice", "secret")
+        self.assertIn("-clipboard", args)
+        self.assertIn("+home-drive", args)
 
     def test_gateway_password_with_comma_is_escaped(self):
         values = rdwebapps.parse_rdp(RDP_TEXT)
@@ -574,7 +598,7 @@ class LaunchArgumentTests(unittest.TestCase):
         }
         args = rdwebapps.build_launch_args(values, "", "alice", "secret")
         self.assertFalse(any(arg.startswith("/gateway:") for arg in args))
-        self.assertEqual('/app:program:||calc,name:Calculator', args[-2])
+        self.assertIn("/app:program:||calc,name:Calculator", args)
 
     def test_remoteapp_without_program_is_an_error(self):
         values = {"full address": "broker.example.com", "remoteapplicationmode": "1"}
@@ -732,7 +756,7 @@ class SaveAccountTests(unittest.TestCase):
             mock.patch.object(rdwebapps, "lookup_password", return_value="pw"),
         ):
             rdwebapps.save_account_config("rds.example.com", r"EXAMPLE\alice", "", "pw")
-        store.assert_called_once_with(r"EXAMPLE\alice", FEED_URL, "pw")
+        store.assert_called_once_with("pw", r"EXAMPLE\alice")
         self.assertEqual(FEED_URL, self.config()["feed_url"])
         self.assertEqual("RemoteApps", self.config()["category"])
 
@@ -753,37 +777,53 @@ class SaveAccountTests(unittest.TestCase):
             self.config()["feed_url"],
         )
 
-    def test_feed_change_reuses_the_previous_secret(self):
-        self.config_path.write_text(
-            json.dumps(
-                {
-                    "feed_url": FEED_URL,
-                    "domain": "EXAMPLE",
-                    "username": "alice",
-                    "category": "RemoteApps",
-                }
-            ),
-            encoding="utf-8",
-        )
+class KeyringMigrationTests(unittest.TestCase):
+    def test_legacy_entry_is_migrated(self):
+        calls = []
 
-        def lookup(account, feed):
-            if account == r"EXAMPLE\alice" and feed == FEED_URL:
-                return "stored"
-            return None
+        class Result:
+            def __init__(self, returncode, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = ""
 
-        with (
-            mock.patch.object(rdwebapps, "lookup_password", side_effect=lookup),
-            mock.patch.object(rdwebapps, "store_login") as store,
-        ):
-            rdwebapps.save_account_config(
-                "https://other.example.com", r"EXAMPLE\alice", "", ""
+        def fake_secret_tool(*args, secret=None):
+            calls.append((args, secret))
+            if args[0] == "lookup" and "account" in args:
+                return Result(0, "old-secret\n")
+            if args[0] == "lookup":
+                return Result(0, "old-secret\n")
+            return Result(0)
+
+        with mock.patch.object(rdwebapps, "secret_tool", side_effect=fake_secret_tool):
+            secret = rdwebapps.lookup_password(r"EXAMPLE\alice", FEED_URL)
+
+        self.assertEqual("old-secret", secret)
+        self.assertTrue(any(a[0] == "store" and s == "old-secret" for a, s in calls))
+        self.assertTrue(any(a[0] == "clear" for a, _s in calls))
+
+    def test_single_entry_is_used_first(self):
+        calls = []
+
+        class Result:
+            def __init__(self, returncode, stdout=""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = ""
+
+        def fake_secret_tool(*args, secret=None):
+            calls.append(args)
+            if args[0] == "lookup" and "account" in args:
+                return Result(1)
+            return Result(0, "current\n")
+
+        with mock.patch.object(rdwebapps, "secret_tool", side_effect=fake_secret_tool):
+            self.assertEqual(
+                "current", rdwebapps.lookup_password(r"EXAMPLE\alice", FEED_URL)
             )
-        store.assert_called_once()
-        self.assertEqual(
-            "https://other.example.com/RDWeb/Feed/webfeed.aspx",
-            store.call_args.args[0],
-        )
-        self.assertEqual("stored", store.call_args.args[3])
+
+        self.assertEqual(2, len(calls))
+        self.assertNotIn("store", [c[0] for c in calls])
 
 
 if __name__ == "__main__":

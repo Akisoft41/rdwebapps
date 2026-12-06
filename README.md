@@ -115,8 +115,9 @@ Details: [`notes/generation.md`](notes/generation.md).
 
 `launch` starts `xfreerdp3 /args-from:stdin` and writes the arguments there,
 so the password lives only in the pipe and in FreeRDP's memory. It needs a
-graphical session and refuses to start when `DISPLAY` is unset. Details:
-[`notes/launch.md`](notes/launch.md).
+graphical session and refuses to start when `DISPLAY` is unset. Clipboard,
+the default printer and local drives are forwarded when the `.rdp` file asks
+for them. Details: [`notes/launch.md`](notes/launch.md).
 
 ### Management window
 
@@ -134,7 +135,9 @@ command, so the core stays usable without PyGObject. Details:
   hardcoded.
 - The **feed URL** comes from configuration; no server is built in. It is
   accepted as a host or a full address and normalized, HTTPS only.
-- The **password** lives in the keyring, never in a file or in `argv`.
+- The **password** lives in the keyring, never in a file or in `argv`. The
+  keyring entry holds the password alone; the account and feed stay in the
+  configuration.
 - FreeRDP receives its arguments through `stdin` (`/args-from: stdin`), which
   keeps the password out of the process list.
 - RemoteApps are launched with `/cert:tofu` for the internal broker
