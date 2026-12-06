@@ -1,0 +1,91 @@
+# Configuration and keyring
+
+## File
+
+`~/.config/rdwebapps/config.json` (or under `$XDG_CONFIG_HOME`), mode `0600`:
+
+```json
+{
+  "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
+  "domain": "EXAMPLE",
+  "username": "alice"
+}
+```
+
+Written atomically: temporary file in the same directory, `fsync`, then
+`os.replace`. The file is not a secret, but it is not world-readable either.
+
+## Feed address
+
+Accepted on `login --feed`:
+
+| Input | Normalized to |
+|---|---|
+| `rds.example.com` | `https://rds.example.com/RDWeb/Feed/webfeed.aspx` |
+| `https://rds.example.com` | same |
+| `https://rds.example.com/RDWeb` | same |
+| `https://rds.example.com/RDWeb/Feed` | same |
+| full `.../webfeed.aspx` | unchanged |
+
+Rules:
+
+- no scheme means `https://`;
+- the scheme must be `https`;
+- credentials (`user:pass@`) are rejected: they belong in the keyring;
+- query and fragment are rejected;
+- host lowercased, port kept, trailing slash dropped;
+- any other path is rejected rather than guessed.
+
+The feed path is `/RDWeb/Feed/webfeed.aspx`, as published by RD Web Access.
+A deployment under another virtual directory is not supported yet.
+
+## Account
+
+`login --user` accepts:
+
+- `DOMAIN\user` → `domain` and `username` stored separately;
+- `user@domain` → kept whole in `username`, `domain` empty (UPN);
+- bare `user` → `--domain` or an interactive question fills the domain.
+
+The keyring account is `DOMAIN\user`, or the bare user name without a domain.
+
+## Keyring
+
+`secret-tool` attributes:
+
+| Attribute | Value |
+|---|---|
+| `service` | `rdwebapps` |
+| `account` | `DOMAIN\user` |
+| `feed` | normalized feed URL |
+
+The feed is part of the attributes so the same account can be stored for two
+different servers.
+
+The password is written on `secret-tool store`'s standard input, never on its
+command line. After storing, `login` reads the secret back with
+`secret-tool lookup` and compares it before writing the configuration: a
+keyring that silently fails is caught immediately.
+
+Inspect or remove an entry:
+
+```bash
+secret-tool lookup service rdwebapps account 'EXAMPLE\alice' \
+  feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+
+secret-tool clear service rdwebapps account 'EXAMPLE\alice' \
+  feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+```
+
+## Non-interactive use
+
+`login` needs a terminal for the interactive questions and the password
+(`getpass`). For scripts, pass the options and `--password-stdin`:
+
+```bash
+printf '%s\n' "$PASSWORD" | rdwebapps login --feed rds.example.com \
+  --user 'EXAMPLE\alice' --password-stdin
+```
+
+The password still never appears in `argv`. The single trailing newline from
+`printf` is stripped; the rest of the line is taken as-is.

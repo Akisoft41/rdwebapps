@@ -7,8 +7,8 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP.
 
-**Status: design.** Nothing is implemented yet; the skeleton and the
-technical notes are in place.
+**Status: core in progress.** `login` is implemented; `refresh`, `launch`,
+`list` and `gui` are still skeletons.
 
 ## Background
 
@@ -47,21 +47,50 @@ Present or available in APT on Debian/Ubuntu derivatives:
 `curl`, `freerdp3-x11`, `libsecret-tools`, `zenity`, `python3-gi`,
 `gir1.2-gtk-3.0`.
 
-## Planned usage
+## Usage
 
 ```bash
-rdwebapps login              # store the account and feed URL
-rdwebapps refresh            # update the application list and launchers
-rdwebapps launch accounting
-rdwebapps gui                # GTK3 management window
+rdwebapps login --feed rds.example.com --user 'EXAMPLE\alice'
+rdwebapps login --feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+rdwebapps refresh            # pending
+rdwebapps launch accounting  # pending
+rdwebapps gui                # pending
 ```
+
+`login` asks for what is missing and reads the password on the terminal.
+`--password-stdin` reads it from standard input instead, for scripts. The
+password is never a command-line argument.
+
+### Feed address
+
+`--feed` accepts the host alone (`rds.example.com`), a `/RDWeb` address, or
+the full `.../RDWeb/Feed/webfeed.aspx` URL; it is normalized to the full
+HTTPS URL. HTTPS is required, and credentials are rejected in the address.
+
+### Configuration
+
+`~/.config/rdwebapps/config.json` (mode `0600`, `XDG_CONFIG_HOME` honoured)
+holds only the feed and the account:
+
+```json
+{
+  "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
+  "domain": "EXAMPLE",
+  "username": "alice"
+}
+```
+
+The password lives in gnome-keyring under the service `rdwebapps`, scoped per
+account and feed. The secret is read back after storing, so a broken keyring
+fails at login instead of at the first refresh.
 
 ## Decisions
 
 - **Python 3** (standard library) + **PyGObject/GTK3**, no framework.
 - The **feed** is the source of truth; the application list is never
   hardcoded.
-- The **feed URL** comes from configuration; no server is built in.
+- The **feed URL** comes from configuration; no server is built in. It is
+  accepted as a host or a full address and normalized, HTTPS only.
 - The **password** lives in the keyring, never in a file or in `argv`.
 - FreeRDP receives its arguments through `stdin` (`/args-from: stdin`), which
   keeps the password out of the process list.
@@ -74,6 +103,7 @@ Technical details: [`notes/rdweb-feed.md`](notes/rdweb-feed.md).
 
 - `NOTES.md` — decision log
 - `TODO.md` — remaining work
+- `notes/configuration.md` — configuration file and keyring layout
 - `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
 
 ## License

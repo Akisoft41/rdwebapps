@@ -65,3 +65,46 @@ anywhere.
 
 - One feed per configuration for now; multiple subscriptions are not
   supported yet.
+
+## 2026-12-06 — login and configuration
+
+### What changed
+
+- `login` implemented: feed, account and password, stored in the keyring and
+  in the configuration file.
+- `--feed` accepts a host, a `/RDWeb` address or the full feed URL; it is
+  normalized to the HTTPS feed URL, and credentials, query strings and
+  fragments are rejected.
+- Password read with `getpass` on the terminal, or from standard input with
+  `--password-stdin`; it is never a command-line argument.
+- The secret is read back after storing and compared before the configuration
+  is written.
+- `config.json` is written atomically, mode `0600`.
+
+### Decisions
+
+- **No `zenity` in `login`.** The core must stay headless; the prompt belongs
+  to the terminal, the dialogs to the GUI. The earlier TODO said otherwise
+  and was corrected.
+- **Domain optional**: `DOMAIN\user` is split, `user@domain` stays whole.
+- Keyring attributes include the feed URL, so two servers can share an
+  account.
+- The feed path is fixed to `/RDWeb/Feed/webfeed.aspx`; a deployment under
+  another virtual directory is refused rather than guessed.
+
+### Manual tests
+
+- Normalization: host, `/RDWeb`, `/RDWeb/Feed`, full URL, trailing slash,
+  uppercase host with a port; `http://`, userinfo, query and empty input
+  rejected with an explicit message.
+- Account parsing: `DOMAIN\user`, `user@domain`, bare user, empty user.
+- Keyring round trip on a throwaway entry, password containing a space and a
+  backslash; the entry was then cleared.
+- `login --password-stdin` with a temporary `XDG_CONFIG_HOME`: configuration
+  written, mode `0600`, JSON correct, no password inside.
+- Non-TTY without `--password-stdin`: explicit failure, exit code 1.
+
+### Next step
+
+`refresh`: NTLM request through `curl -K -`, XML parsing on local names,
+generation of `.rdp` files, icons and launchers.

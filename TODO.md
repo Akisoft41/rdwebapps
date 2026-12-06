@@ -4,8 +4,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 ## Core
 
-- [ ] 2026-12-06 — `login`: prompt for account and feed URL (zenity), store
-  the password in gnome-keyring, write `~/.config/rdwebapps/config.json`
 - [ ] 2026-12-06 — `refresh`: NTLM request for the feed through `curl -K -`,
   XML parsing, extraction of `Title`, `RDPFileContents`, `IconContents`
 - [ ] 2026-12-06 — Generation: `.rdp` files, PNG icons, `.desktop` entries,
