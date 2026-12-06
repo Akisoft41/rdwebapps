@@ -15,6 +15,7 @@ import io
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -463,6 +464,164 @@ class RefreshTests(unittest.TestCase):
             "calculator    Calculator\ncomptabilite  Comptabilit\u00e9\n",
             output.getvalue(),
         )
+
+
+RDP_TEXT = """full address:s:broker.example.com
+server port:i:3389
+gatewayhostname:s:rds.example.com
+gatewayusagemethod:i:2
+remoteapplicationmode:i:1
+remoteapplicationprogram:s:||calc (1)
+remoteapplicationcmdline:s:/u finance.mdb
+remoteapplicationname:s:Calculator
+loadbalanceinfo:s:tsv://MS Terminal Services Plugin.1.Example
+alternate shell:s:||calc (1)
+redirectclipboard:i:1
+"""
+
+
+class LaunchArgumentTests(unittest.TestCase):
+    def test_parse_rdp(self):
+        values = rdwebapps.parse_rdp(RDP_TEXT)
+        self.assertEqual("broker.example.com", values["full address"])
+        self.assertEqual("2", values["gatewayusagemethod"])
+        self.assertEqual("tsv://MS Terminal Services Plugin.1.Example", values["loadbalanceinfo"])
+        self.assertEqual("/u finance.mdb", values["remoteapplicationcmdline"])
+
+    def test_build_launch_args(self):
+        values = rdwebapps.parse_rdp(RDP_TEXT)
+        args = rdwebapps.build_launch_args(values, "EXAMPLE", "alice", "secret")
+        self.assertEqual(
+            [
+                "/v:broker.example.com:3389",
+                "/u:EXAMPLE\\alice",
+                "/p:secret",
+                "/gateway:g:rds.example.com,u:alice,d:EXAMPLE,p:secret,usage-method:2",
+                "/app:program:||calc (1),cmd:/u finance.mdb,name:Calculator",
+                "/load-balance-info:tsv://MS Terminal Services Plugin.1.Example",
+                "/cert:tofu",
+            ],
+            args,
+        )
+
+    def test_gateway_password_with_comma_is_escaped(self):
+        values = rdwebapps.parse_rdp(RDP_TEXT)
+        args = rdwebapps.build_launch_args(values, "EXAMPLE", "alice", 'a,b"c')
+        gateway = [arg for arg in args if arg.startswith("/gateway:")][0]
+        self.assertIn('p:a\\,b\\"c', gateway)
+
+    def test_no_gateway(self):
+        values = {
+            "full address": "broker.example.com",
+            "remoteapplicationprogram": "||calc",
+            "remoteapplicationname": "Calculator",
+        }
+        args = rdwebapps.build_launch_args(values, "", "alice", "secret")
+        self.assertFalse(any(arg.startswith("/gateway:") for arg in args))
+        self.assertEqual('/app:program:||calc,name:Calculator', args[-2])
+
+    def test_remoteapp_without_program_is_an_error(self):
+        values = {"full address": "broker.example.com", "remoteapplicationmode": "1"}
+        with self.assertRaises(SystemExit):
+            rdwebapps.build_launch_args(values, "", "alice", "secret")
+
+
+class FakeStdin:
+    def __init__(self):
+        self.written = ""
+        self.closed = False
+
+    def write(self, data):
+        self.written += data
+
+    def close(self):
+        self.closed = True
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        root = Path(self.tempdir.name)
+        self.saved = {
+            name: getattr(rdwebapps, name)
+            for name in (
+                "DATA_DIR",
+                "MANIFEST_PATH",
+                "load_config",
+                "lookup_password",
+                "find_rdp_client",
+            )
+        }
+        rdwebapps.DATA_DIR = root / "data"
+        rdwebapps.MANIFEST_PATH = rdwebapps.DATA_DIR / "manifest.json"
+        rdwebapps.DATA_DIR.mkdir(parents=True)
+        (rdwebapps.DATA_DIR / "calculator.rdp").write_text(RDP_TEXT, encoding="utf-8")
+        rdwebapps.MANIFEST_PATH.write_text(
+            json.dumps(
+                {
+                    "feed_url": FEED_URL,
+                    "resources": [
+                        {
+                            "id": "rid",
+                            "slug": "calculator",
+                            "title": "Calculator",
+                            "rdp_file": "calculator.rdp",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        rdwebapps.load_config = lambda: {
+            "feed_url": FEED_URL,
+            "domain": "EXAMPLE",
+            "username": "alice",
+        }
+        rdwebapps.lookup_password = lambda account, feed: "secret"
+        rdwebapps.find_rdp_client = lambda: "/usr/bin/xfreerdp3"
+        self.spawned = {}
+
+        def fake_popen(command, **kwargs):
+            self.spawned["command"] = command
+            self.spawned["kwargs"] = kwargs
+            self.spawned["stdin"] = FakeStdin()
+            return types.SimpleNamespace(stdin=self.spawned["stdin"])
+
+        self.popen = mock.patch.object(rdwebapps.subprocess, "Popen", fake_popen)
+        self.popen.start()
+        self.display = mock.patch.dict("os.environ", {"DISPLAY": ":0"})
+        self.display.start()
+
+    def tearDown(self):
+        self.display.stop()
+        self.popen.stop()
+        for name, value in self.saved.items():
+            setattr(rdwebapps, name, value)
+        self.tempdir.cleanup()
+
+    def test_launch_passes_arguments_through_stdin(self):
+        rdwebapps.cmd_launch(argparse.Namespace(slug="calculator"))
+        self.assertEqual(
+            ["/usr/bin/xfreerdp3", "/args-from:stdin"], self.spawned["command"]
+        )
+        self.assertTrue(self.spawned["kwargs"]["start_new_session"])
+        written = self.spawned["stdin"].written.splitlines()
+        self.assertIn("/p:secret", written)
+        self.assertIn("/u:EXAMPLE\\alice", written)
+        self.assertIn("/cert:tofu", written)
+        self.assertTrue(any(line.startswith("/app:") for line in written))
+        self.assertTrue(self.spawned["stdin"].closed)
+
+    def test_launch_unknown_application(self):
+        with self.assertRaises(SystemExit) as raised:
+            rdwebapps.cmd_launch(argparse.Namespace(slug="missing"))
+        self.assertIn("unknown application", str(raised.exception))
+
+    def test_launch_without_display(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaises(SystemExit) as raised:
+                rdwebapps.cmd_launch(argparse.Namespace(slug="calculator"))
+        self.assertIn("no X display", str(raised.exception))
 
 
 if __name__ == "__main__":

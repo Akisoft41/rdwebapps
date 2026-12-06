@@ -4,8 +4,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 ## Core
 
-- [ ] 2026-12-06 — `launch`: build the FreeRDP arguments, pass them through
-  `stdin`, `/cert:tofu`
 - [ ] 2026-12-06 — End-to-end test on one published application
 
 ## Interface
@@ -31,4 +29,7 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
   publishes them, or RemoteApps only?
 - [ ] 2026-12-06 — Support non-PNG icon payloads if a deployment sends them
   (currently ignored with a warning)
+- [ ] 2026-12-06 — Forward the clipboard, drive and printer redirections
+  found in the `.rdp` file (currently ignored)
+- [ ] 2026-12-06 — Allow gateway credentials distinct from the account
 - [ ] 2026-12-06 — Refresh timer frequency (daily?)

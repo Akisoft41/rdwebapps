@@ -217,6 +217,48 @@ generated files or the messages.
 `launch`: read the manifest, parse the stored `.rdp` file, build the FreeRDP
 arguments and pass them through `stdin` with `/cert:tofu`.
 
+## 2026-12-06 — launch
+
+### What changed
+
+- `launch` implemented: manifest → `.rdp` file → FreeRDP arguments, piped
+  through `/args-from:stdin`.
+- `.rdp` parser for `key:type:value` lines; the value is taken after the
+  second colon.
+- The FreeRDP child runs in a new session and is not waited for, so a launcher
+  returns immediately.
+- Mapping table and quirks: `notes/launch.md`.
+
+### Decisions
+
+- The gateway reuses the account credentials; a deployment with distinct
+  gateway credentials would need a configuration field (see `TODO.md`).
+- `usage-method` is passed as the number found in the `.rdp` file instead of
+  translating it to `direct`/`detect`.
+- `launch` refuses to start when `DISPLAY` is unset.
+
+### Findings
+
+- FreeRDP 3.33 removed `/g:`, `/gu:`, `/gp:` and `/lb:`: the combined
+  `/gateway:` option and `/load-balance-info:` are the only forms.
+- Quoting a value after a prefix in `/app:` or `/gateway:` triggers "Invalid
+  quoted argument"; spaces need no quotes because each argument is one argv
+  element. Gateway values escape `,`, `"` and `\`, and FreeRDP unescapes them.
+- `/app:` values cannot contain commas.
+
+### Verification
+
+- 35 unit tests pass.
+- The real `.rdp` from the live feed was converted and piped to `xfreerdp3`
+  without a display: no command-line error, FreeRDP stopped exactly at the
+  expected "cannot open display" step.
+- The graphical connection itself was not run by the agent; it needs the
+  user's session.
+
+### Next step
+
+GTK3 management window.
+
 ## 2026-12-06 — Keyring inspection note
 
 `secret-tool search` prints the secret in clear, exactly like `lookup`; the

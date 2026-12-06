@@ -158,11 +158,11 @@ FreeRDP 3.33 accepts arguments on standard input, one per line:
 ```bash
 printf '%s\n' \
   '/v:broker.example.com' \
-  '/g:rds.example.com' \
   '/u:EXAMPLE\alice' \
   '/p:...' \
-  '/app:program:"||calc",cmd:"",name:"Calculator"' \
-  '/lb:tsv://MS Terminal Services Plugin.1.ExampleCollection' \
+  '/gateway:g:rds.example.com,u:alice,d:EXAMPLE,p:...,usage-method:2' \
+  '/app:program:||calc,cmd:/u finance.mdb,name:Calculator' \
+  '/load-balance-info:tsv://MS Terminal Services Plugin.1.ExampleCollection' \
   '/cert:tofu' \
   | xfreerdp3 /args-from:stdin
 ```
@@ -172,8 +172,16 @@ printf '%s\n' \
 - `/cert:tofu` accepts the internal broker certificate on first use and pins
   it afterwards. A gateway presenting a publicly trusted certificate needs
   nothing special; the broker endpoint is the strict one.
-- The `/app:` syntax expects the alias with its leading pipes (`||calc`), and
-  values containing spaces must be quoted.
+- FreeRDP 3.33 has **no** `/g:`, `/gu:`, `/gp:` or `/lb:`. The gateway is one
+  combined option `/gateway:g:<host>,u:<user>,d:<domain>,p:<password>,
+  usage-method:<n>` and load balancing is `/load-balance-info:<value>`.
+- `usage-method` accepts the numeric value found in the `.rdp` file (`2` =
+  detect), which avoids guessing how the words map to it.
+- Values are single argv elements, so spaces need **no quoting**. Quoting
+  after a prefix (`program:"..."`) makes FreeRDP log "Invalid quoted
+  argument": quotes are only accepted around a whole option value.
+- `/app:` values cannot contain commas. `/gateway:` values escape `,`, `"` and
+  `\` with a backslash, and FreeRDP unescapes them.
 
 ## Known pitfalls
 

@@ -7,9 +7,9 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP.
 
-**Status: core in progress.** `login`, `refresh` and `list` are implemented
-and work against a live RD Web deployment; `launch` and `gui` are still
-skeletons.
+**Status: core in progress.** `login`, `refresh`, `list` and `launch` are
+implemented; `gui` is still a skeleton. The feed side is verified against a
+live deployment; the first graphical connection still has to be confirmed.
 
 ## Background
 
@@ -56,7 +56,7 @@ rdwebapps login --feed rds.example.com --user 'EXAMPLE\alice'
 rdwebapps login --feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
 rdwebapps refresh            # fetch the feed and write the launchers
 rdwebapps list               # known applications
-rdwebapps launch accounting  # pending
+rdwebapps launch accounting  # opens the RemoteApp in its own window
 rdwebapps gui                # pending
 ```
 
@@ -102,6 +102,13 @@ state is left untouched rather than emptying the menu.
 
 Details: [`notes/generation.md`](notes/generation.md).
 
+### Launching
+
+`launch` starts `xfreerdp3 /args-from:stdin` and writes the arguments there,
+so the password lives only in the pipe and in FreeRDP's memory. It needs a
+graphical session and refuses to start when `DISPLAY` is unset. Details:
+[`notes/launch.md`](notes/launch.md).
+
 ## Decisions
 
 - **Python 3** (standard library) + **PyGObject/GTK3**, no framework.
@@ -134,6 +141,7 @@ generated path to a temporary directory.
 - `TODO.md` — remaining work
 - `notes/configuration.md` — configuration file and keyring layout
 - `notes/generation.md` — slug, files, launchers and purge
+- `notes/launch.md` — .rdp mapping and FreeRDP invocation
 - `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
 
 ## License

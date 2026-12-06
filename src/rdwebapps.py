@@ -687,6 +687,107 @@ def purge_orphan_launchers(keep: set[str]) -> int:
     return removed
 
 
+# --- Launching --------------------------------------------------------------
+
+
+def parse_rdp(text: str) -> dict[str, str]:
+    """Parse the ``key:type:value`` lines of an .rdp file."""
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        key, _kind, value = parts
+        values[key.strip().lower()] = value
+    return values
+
+
+def gateway_option_value(value: str) -> str:
+    """Escape a gateway option value; commas split the option list."""
+    return value.replace("\\", "\\\\").replace(",", "\\,").replace('"', '\\"')
+
+
+def app_option_value(value: str) -> str:
+    """FreeRDP splits ``/app:`` values on commas and rejects quoting them."""
+    return value.replace("\r", " ").replace("\n", " ")
+
+
+def build_launch_args(
+    values: dict[str, str], domain: str, username: str, password: str
+) -> list[str]:
+    host = values.get("full address") or values.get("alternate full address")
+    if not host:
+        fail("the .rdp file has no full address")
+
+    port = values.get("server port", "").strip()
+    if port and ":" not in host:
+        host = f"{host}:{port}"
+
+    args = [f"/v:{host}", f"/u:{account_name(domain, username)}", f"/p:{password}"]
+
+    gateway = values.get("gatewayhostname", "").strip()
+    if gateway:
+        parts = [f"g:{gateway}"]
+        if username:
+            parts.append(f"u:{gateway_option_value(username)}")
+        if domain:
+            parts.append(f"d:{gateway_option_value(domain)}")
+        if password:
+            parts.append(f"p:{gateway_option_value(password)}")
+        method = values.get("gatewayusagemethod", "").strip()
+        if method.isdigit():
+            parts.append(f"usage-method:{method}")
+        args.append("/gateway:" + ",".join(parts))
+
+    program = values.get("remoteapplicationprogram") or values.get("alternate shell")
+    if program:
+        app = [f"program:{app_option_value(program)}"]
+        command = values.get("remoteapplicationcmdline", "")
+        if command:
+            app.append(f"cmd:{app_option_value(command)}")
+        name = values.get("remoteapplicationname", "")
+        if name:
+            app.append(f"name:{app_option_value(name)}")
+        args.append("/app:" + ",".join(app))
+    elif values.get("remoteapplicationmode") == "1":
+        fail("the .rdp file asks for RemoteApp mode but names no program")
+
+    load_balance = values.get("loadbalanceinfo", "").strip()
+    if load_balance:
+        args.append(f"/load-balance-info:{load_balance}")
+
+    args.append("/cert:tofu")
+    return args
+
+
+def find_rdp_client() -> str:
+    for name in ("xfreerdp3", "xfreerdp"):
+        found = shutil.which(name)
+        if found:
+            return found
+    fail("xfreerdp3 is not installed (package freerdp3-x11)")
+
+
+def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
+    try:
+        process = subprocess.Popen(
+            [binary, "/args-from:stdin"],
+            stdin=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        fail(f"cannot start {binary}: {exc}")
+
+    if process.stdin:
+        process.stdin.write("\n".join(args) + "\n")
+        process.stdin.close()
+    return process
+
+
 # --- Commands ---------------------------------------------------------------
 
 
@@ -887,8 +988,45 @@ def not_implemented(name: str) -> None:
     raise SystemExit(f"{name}: not implemented yet (see TODO.md)")
 
 
-def cmd_launch(_args: argparse.Namespace) -> None:
-    not_implemented("launch")
+def cmd_launch(args: argparse.Namespace) -> None:
+    manifest, _ = parse_manifest()
+    resources = {
+        str(item["slug"]): item
+        for item in manifest.get("resources", [])
+        if isinstance(item, dict) and item.get("slug")
+    }
+    resource = resources.get(args.slug)
+    if resource is None:
+        fail(f"unknown application {args.slug!r}; run refresh then list")
+
+    rdp_path = DATA_DIR / str(resource.get("rdp_file", ""))
+    try:
+        text = rdp_path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        fail(f"missing {rdp_path}; run refresh")
+    except OSError as exc:
+        fail(f"cannot read {rdp_path}: {exc}")
+
+    config = load_config()
+    if not config.get("username"):
+        fail("no account configured; run login first")
+    feed_url = normalize_feed_url(config.get("feed_url", ""))
+    account = account_name(config.get("domain", ""), config["username"])
+    password = lookup_password(account, feed_url)
+    if password is None:
+        fail("no password in the keyring for this account and feed; run login")
+
+    if not os.environ.get("DISPLAY"):
+        fail("no X display available; launch needs a graphical session")
+
+    values = parse_rdp(text)
+    rdp_args = build_launch_args(
+        values,
+        config.get("domain", ""),
+        config["username"],
+        password,
+    )
+    run_rdp_client(find_rdp_client(), rdp_args)
 
 
 def cmd_gui(_args: argparse.Namespace) -> None:
