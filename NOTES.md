@@ -108,3 +108,10 @@ anywhere.
 
 `refresh`: NTLM request through `curl -K -`, XML parsing on local names,
 generation of `.rdp` files, icons and launchers.
+
+## 2026-12-06 — Keyring inspection note
+
+`secret-tool search` prints the secret in clear, exactly like `lookup`; the
+earlier advice to use it for a harmless check was wrong. `notes/configuration.md`
+now shows a metadata-only command (`grep -v '^secret = '`) and mentions
+Seahorse for a graphical view. No code change.

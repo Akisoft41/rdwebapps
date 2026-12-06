@@ -67,12 +67,22 @@ command line. After storing, `login` reads the secret back with
 `secret-tool lookup` and compares it before writing the configuration: a
 keyring that silently fails is caught immediately.
 
-Inspect or remove an entry:
+Inspect an entry without printing the secret:
 
 ```bash
-secret-tool lookup service rdwebapps account 'EXAMPLE\alice' \
-  feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+secret-tool search service rdwebapps | grep -v '^secret = '
+```
 
+`secret-tool lookup` and `secret-tool search` both print the secret in clear:
+`lookup` prints only the secret, `search` prints it among the attributes.
+Filtering the `secret = ` line keeps the metadata. Entries created by `login`
+never contain a newline (the input is read line by line), so filtering that
+single line is enough. In a graphical session, Seahorse ("Passwords and
+Keys") shows the same metadata and only reveals the secret on request.
+
+Remove an entry:
+
+```bash
 secret-tool clear service rdwebapps account 'EXAMPLE\alice' \
   feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
 ```
