@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,8 @@ APPLICATIONS_DIR = DATA_HOME / "applications"
 MANIFEST_PATH = DATA_DIR / "manifest.json"
 MENU_PATH = CONFIG_HOME / "menus" / "cinnamon-applications-merged" / f"{APP_ID}.menu"
 DESKTOP_DIRECTORY_PATH = DATA_HOME / "desktop-directories" / f"{APP_ID}.directory"
+WINDOW_STATE_PATH = CONFIG_HOME / APP_ID / "window.json"
+SESSIONS_DIR = DATA_DIR / "sessions"
 
 CATEGORY_KEY = "RDWebApps"
 CATEGORY_NETWORK = "Network"
@@ -838,6 +841,87 @@ def find_rdp_client() -> str:
     fail("xfreerdp3 is not installed (package freerdp3-x11)")
 
 
+def process_runs_rdp_client(pid: int) -> bool:
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    if b"xfreerdp" in cmdline:
+        return True
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "xfreerdp" in comm
+
+
+def session_path(slug: str) -> Path:
+    return SESSIONS_DIR / f"{slug}.json"
+
+
+def record_session(slug: str, pid: int) -> None:
+    try:
+        write_atomic(
+            session_path(slug),
+            json.dumps(
+                {
+                    "pid": pid,
+                    "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                }
+            )
+            + "\n",
+            0o644,
+        )
+    except OSError as exc:
+        warn(f"cannot record the session of {slug}: {exc}")
+
+
+def session_pid(slug: str) -> int | None:
+    """PID of the running session for this application, if any."""
+    path = session_path(slug)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError):
+        path.unlink(missing_ok=True)
+        return None
+    pid = data.get("pid") if isinstance(data, dict) else None
+    if not isinstance(pid, int):
+        path.unlink(missing_ok=True)
+        return None
+    if process_runs_rdp_client(pid):
+        return pid
+
+    # A just-spawned process may not show its final command line yet.
+    started = data.get("started")
+    if isinstance(started, str) and Path(f"/proc/{pid}").exists():
+        try:
+            age = (
+                datetime.now(timezone.utc) - datetime.fromisoformat(started)
+            ).total_seconds()
+        except ValueError:
+            age = None
+        if age is not None and 0 <= age < 15:
+            return pid
+
+    path.unlink(missing_ok=True)
+    return None
+
+
+def close_session(slug: str) -> bool:
+    pid = session_pid(slug)
+    if pid is None:
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as exc:
+        warn(f"cannot stop the session of {slug}: {exc}")
+        return False
+    session_path(slug).unlink(missing_ok=True)
+    return True
+
+
 def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
     try:
         process = subprocess.Popen(
@@ -885,6 +969,67 @@ def store_login(feed_url: str, domain: str, username: str, password: str) -> Non
     config = load_config()
     config.update({"feed_url": feed_url, "domain": domain, "username": username})
     save_config(config)
+
+
+def save_account_config(
+    feed: str, account_input: str, domain_input: str, password: str
+) -> None:
+    """Validate and persist the account dialog fields."""
+    if not account_input:
+        fail("an account is required")
+    feed_url = normalize_feed_url(feed)
+    domain, username = split_account(account_input)
+    if domain_input and not domain:
+        domain = domain_input
+    if not username:
+        fail("the account name is empty")
+
+    if password:
+        store_login(feed_url, domain, username, password)
+        return
+
+    account = account_name(domain, username)
+    if lookup_password(account, feed_url) is None:
+        fail(
+            "no password is stored for this account and feed; "
+            "enter the password to save the change"
+        )
+    config = load_config()
+    config.update({"feed_url": feed_url, "domain": domain, "username": username})
+    save_config(config)
+
+
+def load_window_state() -> dict[str, object]:
+    try:
+        data = json.loads(WINDOW_STATE_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_window_state(
+    window: object, geometry: tuple[int, int, int, int] | None = None
+) -> None:
+    state = load_window_state()
+    maximized = bool(window.is_maximized())
+    state["maximized"] = maximized
+    if not maximized:
+        if geometry is None:
+            width, height = window.get_size()
+            x, y = window.get_position()
+        else:
+            x, y, width, height = geometry
+        state.update({"width": width, "height": height, "x": x, "y": y})
+    try:
+        write_atomic(
+            WINDOW_STATE_PATH,
+            json.dumps(state, indent=2, ensure_ascii=False) + "\n",
+            0o644,
+        )
+    except OSError as exc:
+        warn(f"cannot save the window state: {exc}")
 
 
 def cmd_login(args: argparse.Namespace) -> None:
@@ -1112,7 +1257,8 @@ def launch(slug: str) -> None:
         config["username"],
         password,
     )
-    run_rdp_client(find_rdp_client(), rdp_args)
+    process = run_rdp_client(find_rdp_client(), rdp_args)
+    record_session(slug, process.pid)
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
@@ -1125,7 +1271,7 @@ def run_gui() -> None:
         import gi
 
         gi.require_version("Gtk", "3.0")
-        from gi.repository import GLib, Gtk
+        from gi.repository import Gdk, GLib, Gtk
     except (ImportError, ValueError) as exc:
         fail(f"GTK3/PyGObject is not available: {exc}")
 
@@ -1141,10 +1287,26 @@ def run_gui() -> None:
             return f"Last refresh: {value}"
         return "Last refresh: " + stamp.strftime("%Y-%m-%d %H:%M")
 
+    def position_is_visible(x: int, y: int, width: int, height: int) -> bool:
+        display = Gdk.Display.get_default()
+        if display is None:
+            return False
+        for index in range(display.get_n_monitors()):
+            area = display.get_monitor(index).get_geometry()
+            if (
+                x < area.x + area.width
+                and x + width > area.x
+                and y < area.y + area.height
+                and y + height > area.y
+            ):
+                return True
+        return False
+
     class ApplicationRow(Gtk.ListBoxRow):
-        def __init__(self, resource: dict[str, object]) -> None:
+        def __init__(self, resource: dict[str, object], window) -> None:
             super().__init__()
             self.slug = str(resource["slug"])
+            self.window = window
             self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1171,14 +1333,42 @@ def run_gui() -> None:
             labels.pack_start(slug, False, False, 0)
             box.pack_start(labels, True, True, 0)
 
+            self.session_label = Gtk.Label(label="Session open")
+            self.session_label.get_style_context().add_class("dim-label")
+            self.session_label.set_no_show_all(True)
+
+            self.close_button = Gtk.Button.new_from_icon_name(
+                "window-close", Gtk.IconSize.BUTTON
+            )
+            self.close_button.set_relief(Gtk.ReliefStyle.NONE)
+            self.close_button.set_tooltip_text("Close the running session")
+            self.close_button.set_no_show_all(True)
+            self.close_button.connect("clicked", self.on_close)
+
+            trailer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            trailer.pack_start(self.session_label, False, False, 0)
+            trailer.pack_start(self.close_button, False, False, 0)
+            box.pack_end(trailer, False, False, 0)
+
             self.add(box)
+
+        def update_session(self) -> bool:
+            running = session_pid(self.slug) is not None
+            self.session_label.set_visible(running)
+            self.close_button.set_visible(running)
+            return running
+
+        def on_close(self, _button) -> None:
+            if not close_session(self.slug):
+                self.window.show_error("No running session for this application")
+            self.window.update_sessions()
 
     class ManagementWindow(Gtk.Window):
         def __init__(self) -> None:
             super().__init__(title="RemoteApps")
             self.set_default_size(640, 560)
             self.set_icon_name("applications-internet")
-            self.set_border_width(0)
+            self.application_count = 0
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1230,6 +1420,61 @@ def run_gui() -> None:
             outer.pack_start(self.status_label, False, False, 0)
 
             self.reload()
+            self.restore_geometry()
+            self._geometry: tuple[int, int, int, int] | None = None
+            self.connect("configure-event", self.on_configure)
+            self.connect("destroy", self.on_destroy)
+            GLib.timeout_add_seconds(4, self.poll_sessions)
+
+        def restore_geometry(self) -> None:
+            state = load_window_state()
+            width = state.get("width")
+            height = state.get("height")
+            if (
+                isinstance(width, int)
+                and isinstance(height, int)
+                and width >= 320
+                and height >= 240
+            ):
+                self.set_default_size(width, height)
+
+            if state.get("maximized"):
+                self.maximize()
+                return
+
+            x = state.get("x")
+            y = state.get("y")
+            if (
+                isinstance(x, int)
+                and isinstance(y, int)
+                and isinstance(width, int)
+                and isinstance(height, int)
+                and position_is_visible(x, y, width, height)
+            ):
+                self.move(x, y)
+
+        def on_configure(self, _window, event) -> bool:
+            x, y = self.get_position()
+            self._geometry = (x, y, event.width, event.height)
+            return False
+
+        def on_destroy(self, _window) -> None:
+            save_window_state(self, self._geometry)
+
+        def poll_sessions(self) -> bool:
+            self.update_sessions()
+            return True
+
+        def update_sessions(self) -> None:
+            open_count = 0
+            for row in self.listbox.get_children():
+                if isinstance(row, ApplicationRow) and row.update_session():
+                    open_count += 1
+            label = "application" if self.application_count == 1 else "applications"
+            text = f"{self.application_count} {label}"
+            if open_count:
+                text += f" · {open_count} open"
+            self.count_label.set_text(text)
 
         def reload(self) -> None:
             for child in self.listbox.get_children():
@@ -1246,12 +1491,9 @@ def run_gui() -> None:
             )
 
             for resource in resources:
-                self.listbox.add(ApplicationRow(resource))
+                self.listbox.add(ApplicationRow(resource, self))
 
-            count = len(resources)
-            self.count_label.set_text(
-                f"{count} {'application' if count == 1 else 'applications'}"
-            )
+            self.application_count = len(resources)
             self.status_label.set_text(refresh_time_text(manifest.get("refreshed")))
 
             if not resources:
@@ -1263,6 +1505,7 @@ def run_gui() -> None:
                 self.listbox.add(row)
 
             self.listbox.show_all()
+            self.update_sessions()
             self.info_bar.hide()
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
@@ -1270,6 +1513,9 @@ def run_gui() -> None:
                 launch(row.slug)
             except AppError as exc:
                 self.show_error(str(exc))
+                return
+            row.update_session()
+            self.update_sessions()
 
         def on_refresh(self, _button) -> None:
             self.refresh_button.set_sensitive(False)
@@ -1305,6 +1551,7 @@ def run_gui() -> None:
             config = load_config()
 
             dialog = Gtk.Dialog(title="Account", transient_for=self, modal=True)
+            dialog.set_default_size(700, -1)
             dialog.add_buttons(
                 "Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK
             )
@@ -1312,23 +1559,35 @@ def run_gui() -> None:
 
             grid = Gtk.Grid(row_spacing=8, column_spacing=12)
             grid.set_border_width(12)
+            grid.set_hexpand(True)
             dialog.get_content_area().add(grid)
 
             feed_entry = Gtk.Entry(text=config.get("feed_url", ""))
+            feed_entry.set_width_chars(64)
             feed_entry.set_hexpand(True)
             account_entry = Gtk.Entry(
                 text=account_name(config.get("domain", ""), config.get("username", ""))
             )
             account_entry.set_placeholder_text(r"DOMAIN\user or user@domain")
+            account_entry.set_hexpand(True)
             domain_entry = Gtk.Entry(text=config.get("domain", ""))
+            domain_entry.set_hexpand(True)
             password_entry = Gtk.Entry(visibility=False)
             password_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
-            password_entry.set_placeholder_text("leave empty to keep the current password")
+            password_entry.set_placeholder_text(
+                "leave empty to keep the current password"
+            )
+            password_entry.set_hexpand(True)
             show_password = Gtk.CheckButton(label="Show password")
             show_password.connect(
                 "toggled",
                 lambda button: password_entry.set_visibility(button.get_active()),
             )
+
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+            error_label.get_style_context().add_class("error")
+            error_label.set_no_show_all(True)
 
             controls = [
                 ("Feed URL or host", feed_entry),
@@ -1343,51 +1602,30 @@ def run_gui() -> None:
                 grid.attach(widget, 1, index, 1, 1)
                 if isinstance(widget, Gtk.Entry):
                     widget.set_activates_default(True)
+            grid.attach(error_label, 1, len(controls), 1, 1)
 
             dialog.show_all()
-            response = dialog.run()
-            values = (
-                feed_entry.get_text().strip(),
-                account_entry.get_text().strip(),
-                domain_entry.get_text().strip(),
-                password_entry.get_text(),
-            )
+            while True:
+                if dialog.run() != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return
+                try:
+                    save_account_config(
+                        feed_entry.get_text().strip(),
+                        account_entry.get_text().strip(),
+                        domain_entry.get_text().strip(),
+                        password_entry.get_text(),
+                    )
+                except AppError as exc:
+                    error_label.set_text(str(exc))
+                    error_label.show()
+                    continue
+                break
+
             dialog.destroy()
-
-            if response != Gtk.ResponseType.OK:
-                return
-            try:
-                self.save_account(*values)
-            except AppError as exc:
-                self.show_error(str(exc))
-                return
             self.reload()
-            self.status_label.set_text("Account saved. Refresh to apply.")
-
-        def save_account(
-            self, feed: str, account_input: str, domain_input: str, password: str
-        ) -> None:
-            if not account_input:
-                fail("an account is required")
-            feed_url = normalize_feed_url(feed)
-            domain, username = split_account(account_input)
-            if domain_input and not domain:
-                domain = domain_input
-            if not username:
-                fail("the account name is empty")
-
-            if password:
-                store_login(feed_url, domain, username, password)
-                return
-
-            account = account_name(domain, username)
-            if lookup_password(account, feed_url) is None:
-                fail("a password is required for this account")
-            config = load_config()
-            config.update(
-                {"feed_url": feed_url, "domain": domain, "username": username}
-            )
-            save_config(config)
+            self.status_label.set_text("Account saved. Refreshing…")
+            self.on_refresh(None)
 
     window = ManagementWindow()
     window.connect("destroy", Gtk.main_quit)

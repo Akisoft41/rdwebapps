@@ -15,6 +15,33 @@
 `Double-click` or `Enter` on a row launches the application through the same
 `launch()` used by the command line. Failures appear in the error bar.
 
+A running session is detected from its marker file (see below): the row then
+shows "Session open" and a close button that sends `SIGTERM` to the FreeRDP
+process. Sessions started from the menu are picked up too, because the marker
+is written by `launch()` itself. The state is refreshed every four seconds.
+
+## Window state
+
+Size, position and maximized state are stored in
+`~/.config/rdwebapps/window.json` and restored at the next start. A saved
+position is only applied when the window would still intersect a monitor, so
+unplugging a screen does not leave it off-screen. Geometry is captured from
+`configure-event` (client coordinates), because GTK already reports the
+default size during `destroy`.
+
+## Sessions
+
+`launch()` records `{"pid": …, "started": …}` in
+`~/.local/share/rdwebapps/sessions/<slug>.json` right after starting
+FreeRDP. A marker is considered stale and removed when the PID is gone or the
+process is not an `xfreerdp` one (checked through `/proc/<pid>/cmdline` then
+`/proc/<pid>/comm`). A process younger than 15 seconds is trusted while its
+command line settles.
+
+Closing a session sends `SIGTERM` and removes the marker. One session per
+application: launching the same application again replaces the marker, and
+the previous process becomes untracked.
+
 ## Refresh
 
 The refresh runs in a worker thread so the window does not freeze while the
@@ -35,13 +62,19 @@ optional domain, and the password with a "Show password" checkbox.
   saving then only rewrites the configuration.
 - Any other case stores the password through the same `store_login()` as the
   command line, with the same keyring verification.
-- After saving, the window says "Account saved. Refresh to apply.": the
-  existing manifest is kept until the next refresh.
+- Validation errors are shown **inside the dialog**, which stays open with the
+  values intact. The keyring entry is keyed by feed and account, so changing
+  either one with an empty password requires the password again.
+- A successful save triggers a refresh immediately, so a bad credential is
+  visible right away instead of at the next manual refresh.
 
 ## Verification
 
 The window is built and shown against the real display in a smoke test (timed
 main loop): title `RemoteApps`, 24 rows, 24 icons loaded from the PNG files,
-count label `24 applications`. Interactive behaviour (buttons, dialog,
+count label `24 applications`. A fake `xfreerdp` process plus its marker makes
+the row show "Session open"; the close button sends `SIGTERM` and the marker
+disappears. Resizing and moving the window writes `window.json`, and the next
+start restores the same geometry. Interactive behaviour (buttons, dialog,
 launching) is checked by hand; no display is available in the automated
 environment.

@@ -122,9 +122,11 @@ graphical session and refuses to start when `DISPLAY` is unset. Details:
 
 `rdwebapps gui` opens a GTK3 window listing the applications from the
 manifest, with a refresh button, an account dialog, the time of the last
-refresh and an error bar. Double-clicking a row launches the application.
-GTK is imported only for this command, so the core stays usable without
-PyGObject. Details: [`notes/gui.md`](notes/gui.md).
+refresh and an error bar. Double-clicking a row launches the application; a
+row with a running session shows it and offers a button to close it. The
+window remembers its size and position. GTK is imported only for this
+command, so the core stays usable without PyGObject. Details:
+[`notes/gui.md`](notes/gui.md).
 
 ## Decisions
 

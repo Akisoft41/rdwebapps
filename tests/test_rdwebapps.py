@@ -13,6 +13,7 @@ import base64
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import types
@@ -362,6 +363,7 @@ class RefreshTests(unittest.TestCase):
                 "MANIFEST_PATH",
                 "MENU_PATH",
                 "DESKTOP_DIRECTORY_PATH",
+                "SESSIONS_DIR",
                 "load_config",
                 "lookup_password",
                 "curl_get",
@@ -373,6 +375,7 @@ class RefreshTests(unittest.TestCase):
         rdwebapps.MANIFEST_PATH = rdwebapps.DATA_DIR / "manifest.json"
         rdwebapps.MENU_PATH = root / "menus" / "rdwebapps.menu"
         rdwebapps.DESKTOP_DIRECTORY_PATH = root / "desktop-directories" / "rdwebapps.directory"
+        rdwebapps.SESSIONS_DIR = root / "sessions"
         self.config = {
             "feed_url": FEED_URL,
             "domain": "EXAMPLE",
@@ -640,7 +643,7 @@ class LaunchTests(unittest.TestCase):
             self.spawned["command"] = command
             self.spawned["kwargs"] = kwargs
             self.spawned["stdin"] = FakeStdin()
-            return types.SimpleNamespace(stdin=self.spawned["stdin"])
+            return types.SimpleNamespace(stdin=self.spawned["stdin"], pid=4242)
 
         self.popen = mock.patch.object(rdwebapps.subprocess, "Popen", fake_popen)
         self.popen.start()
@@ -666,6 +669,10 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("/cert:tofu", written)
         self.assertTrue(any(line.startswith("/app:") for line in written))
         self.assertTrue(self.spawned["stdin"].closed)
+        session = json.loads(
+            rdwebapps.session_path("calculator").read_text(encoding="utf-8")
+        )
+        self.assertEqual(4242, session["pid"])
 
     def test_launch_unknown_application(self):
         with self.assertRaises(rdwebapps.AppError) as raised:
@@ -698,6 +705,89 @@ class StoreLoginTests(unittest.TestCase):
             self.assertEqual(FEED_URL, config["feed_url"])
             self.assertEqual("EXAMPLE", config["domain"])
             self.assertEqual("alice", config["username"])
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.saved = rdwebapps.SESSIONS_DIR
+        rdwebapps.SESSIONS_DIR = Path(self.tempdir.name) / "sessions"
+
+    def tearDown(self):
+        rdwebapps.SESSIONS_DIR = self.saved
+        self.tempdir.cleanup()
+
+    def test_stale_session_is_forgotten(self):
+        rdwebapps.record_session("calc", 999999999)
+        self.assertIsNone(rdwebapps.session_pid("calc"))
+        self.assertFalse(rdwebapps.session_path("calc").exists())
+
+    def test_running_session_is_detected_and_closed(self):
+        process = subprocess.Popen(["bash", "-c", "exec -a xfreerdp sleep 30"])
+        try:
+            rdwebapps.record_session("calc", process.pid)
+            self.assertEqual(process.pid, rdwebapps.session_pid("calc"))
+            self.assertTrue(rdwebapps.close_session("calc"))
+            process.wait(timeout=5)
+            self.assertFalse(rdwebapps.session_path("calc").exists())
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    def test_close_unknown_session(self):
+        self.assertFalse(rdwebapps.close_session("nope"))
+
+
+class SaveAccountTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.tempdir.name) / "config.json"
+        self.config_path.write_text(
+            json.dumps({"category": "RemoteApps"}), encoding="utf-8"
+        )
+        self.patches = [
+            mock.patch.object(rdwebapps, "CONFIG_PATH", self.config_path),
+            mock.patch.object(rdwebapps, "store_password"),
+            mock.patch.object(rdwebapps, "lookup_password", return_value="stored"),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tempdir.cleanup()
+
+    def config(self):
+        return json.loads(self.config_path.read_text(encoding="utf-8"))
+
+    def test_password_is_stored_and_config_written(self):
+        with (
+            mock.patch.object(rdwebapps, "store_password") as store,
+            mock.patch.object(rdwebapps, "lookup_password", return_value="pw"),
+        ):
+            rdwebapps.save_account_config("rds.example.com", r"EXAMPLE\alice", "", "pw")
+        store.assert_called_once_with(r"EXAMPLE\alice", FEED_URL, "pw")
+        self.assertEqual(FEED_URL, self.config()["feed_url"])
+        self.assertEqual("RemoteApps", self.config()["category"])
+
+    def test_missing_password_keeps_the_config(self):
+        with mock.patch.object(rdwebapps, "lookup_password", return_value=None):
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.save_account_config("rds.example.com", r"EXAMPLE\alice", "", "")
+        self.assertEqual({"category": "RemoteApps"}, self.config())
+
+    def test_empty_password_keeps_the_stored_secret(self):
+        with mock.patch.object(rdwebapps, "store_password") as store:
+            rdwebapps.save_account_config(
+                "https://other.example.com", r"EXAMPLE\alice", "", ""
+            )
+        store.assert_not_called()
+        self.assertEqual(
+            "https://other.example.com/RDWeb/Feed/webfeed.aspx",
+            self.config()["feed_url"],
+        )
 
 
 if __name__ == "__main__":

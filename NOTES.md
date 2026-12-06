@@ -333,3 +333,44 @@ GTK3 management window.
 ### Next step
 
 Install script: `~/.local/bin` link, systemd user units, timer activation.
+
+## 2026-12-06 — Account dialog, window state and sessions
+
+### Bug fixed
+
+Changing the feed or the account in the Account dialog with an empty password
+failed, and the error was only shown on the main window behind the dialog:
+the keyring entry is keyed by feed and account, so the lookup found nothing.
+The dialog now shows validation errors inside itself and stays open with the
+values, and a successful save triggers a refresh immediately.
+
+### What changed
+
+- Account dialog widened (`700` px), validation in the dialog, automatic
+  refresh after save.
+- Window size, position and maximized state saved in
+  `~/.config/rdwebapps/window.json`; the position is ignored when it would
+  land outside every monitor.
+- `launch()` records the FreeRDP PID in
+  `~/.local/share/rdwebapps/sessions/<slug>.json`; rows show "Session open"
+  and a close button that sends `SIGTERM`. Stale markers are detected through
+  `/proc` and removed; the list polls every four seconds.
+
+### Decisions
+
+- Geometry is captured from `configure-event`: GTK reports the default size
+  during `destroy`, so saving there is wrong.
+- A 15-second grace period trusts a marker whose process command line is still
+  settling (fork/exec window).
+- One session per application; relaunching replaces the marker.
+
+### Verification
+
+- 48 unit tests pass, including a real process whose `argv[0]` is `xfreerdp`
+  (detected, `SIGTERM` sent, marker removed) and the account-save branches.
+- Display smoke test: 720×620 at (60,60) saved and restored; a fake session
+  shows the close button and disappears after closing.
+
+### Next step
+
+Install script and timer.
