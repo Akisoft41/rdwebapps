@@ -32,6 +32,7 @@ live deployment; the first graphical connection still has to be confirmed.
 |---|---|
 | Program | `src/rdwebapps.py` |
 | Configuration (account, feed URL) | `~/.config/rdwebapps/config.json` |
+| Menu category | XDG menu merge fragment and `.directory` file |
 | Password | gnome-keyring, service `rdwebapps` |
 | `.rdp` files | `~/.local/share/rdwebapps/*.rdp` |
 | Manifest | `~/.local/share/rdwebapps/manifest.json` |
@@ -79,7 +80,8 @@ holds only the feed and the account:
 {
   "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
   "domain": "EXAMPLE",
-  "username": "alice"
+  "username": "alice",
+  "category": "RemoteApps"
 }
 ```
 
@@ -87,14 +89,20 @@ The password lives in gnome-keyring under the service `rdwebapps`, scoped per
 account and feed. The secret is read back after storing, so a broken keyring
 fails at login instead of at the first refresh.
 
+`category` is the name of the menu category created for the applications
+(default `RemoteApps`). An empty string keeps them in the standard `Network`
+category and removes the custom one. The category is added through the XDG
+menu merge directory that Cinnamon reads, so renaming it is only a
+configuration change followed by a refresh.
+
 ### Generated files
 
 `refresh` writes, per RemoteApp: `<slug>.rdp`, `icons/<slug>.png` when the
 feed provides one, and `rdwebapps-<slug>.desktop` in the applications
 directory. The feed either carries the `.rdp` and icon inline or points to
 them; in the latter case each file is downloaded with the same login cookie.
-It then removes the launchers of applications that disappeared. Only files
-prefixed `rdwebapps-` are ever deleted.
+It also writes the menu category, then removes the launchers of applications
+that disappeared. Only files prefixed `rdwebapps-` are ever deleted.
 
 Slugs are derived from the title and stay stable while the resource keeps its
 server ID. A feed without any RemoteApp is treated as an error: the previous
@@ -123,6 +131,8 @@ graphical session and refuses to start when `DISPLAY` is unset. Details:
   certificate; the certificate is pinned after the first acceptance.
 - The feed login token (`.ASPXAUTH`) is only ever sent back to the feed's own
   origin, never to another host.
+- Menu entries are grouped under a category whose name comes from the
+  configuration, through the XDG menu merge directory.
 
 Technical details: [`notes/rdweb-feed.md`](notes/rdweb-feed.md).
 

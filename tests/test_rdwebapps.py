@@ -77,6 +77,18 @@ FEED = make_feed(
 )
 
 
+class CategoryTests(unittest.TestCase):
+    def test_category_name(self):
+        self.assertEqual("RemoteApps", rdwebapps.category_name({}))
+        self.assertEqual("RemoteApps", rdwebapps.category_name({"category": "  RemoteApps  "}))
+        self.assertEqual("", rdwebapps.category_name({"category": ""}))
+        self.assertEqual("Bureau distant", rdwebapps.category_name({"category": "Bureau distant"}))
+
+    def test_category_token(self):
+        self.assertEqual("RDWebApps;", rdwebapps.category_token({}))
+        self.assertEqual("Network;", rdwebapps.category_token({"category": " "}))
+
+
 class FeedTests(unittest.TestCase):
     def test_normalize_feed_url(self):
         expected = "https://rds.example.com/RDWeb/Feed/webfeed.aspx"
@@ -348,6 +360,8 @@ class RefreshTests(unittest.TestCase):
                 "ICONS_DIR",
                 "APPLICATIONS_DIR",
                 "MANIFEST_PATH",
+                "MENU_PATH",
+                "DESKTOP_DIRECTORY_PATH",
                 "load_config",
                 "lookup_password",
                 "curl_get",
@@ -357,11 +371,14 @@ class RefreshTests(unittest.TestCase):
         rdwebapps.ICONS_DIR = rdwebapps.DATA_DIR / "icons"
         rdwebapps.APPLICATIONS_DIR = root / "applications"
         rdwebapps.MANIFEST_PATH = rdwebapps.DATA_DIR / "manifest.json"
-        rdwebapps.load_config = lambda: {
+        rdwebapps.MENU_PATH = root / "menus" / "rdwebapps.menu"
+        rdwebapps.DESKTOP_DIRECTORY_PATH = root / "desktop-directories" / "rdwebapps.directory"
+        self.config = {
             "feed_url": FEED_URL,
             "domain": "EXAMPLE",
             "username": "alice",
         }
+        rdwebapps.load_config = lambda: self.config
         rdwebapps.lookup_password = lambda account, feed: "secret"
         self.feed = FEED
         rdwebapps.curl_get = lambda url, account, password, cookie=None: self.response(self.feed)
@@ -426,6 +443,36 @@ class RefreshTests(unittest.TestCase):
         self.assertFalse((rdwebapps.APPLICATIONS_DIR / "rdwebapps-calculator.desktop").exists())
         self.assertFalse((rdwebapps.APPLICATIONS_DIR / "rdwebapps-ghost.desktop").exists())
         self.assertTrue((rdwebapps.APPLICATIONS_DIR / "other-app.desktop").exists())
+
+    def test_default_category_menu(self):
+        self.refresh()
+        menu = rdwebapps.MENU_PATH.read_text(encoding="utf-8")
+        self.assertIn("<Name>RDWebApps</Name>", menu)
+        self.assertIn("<Directory>rdwebapps.directory</Directory>", menu)
+        self.assertIn("<Category>RDWebApps</Category>", menu)
+        directory = rdwebapps.DESKTOP_DIRECTORY_PATH.read_text(encoding="utf-8")
+        self.assertIn("Name=RemoteApps", directory)
+        desktop = (rdwebapps.APPLICATIONS_DIR / "rdwebapps-comptabilite.desktop").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Categories=RDWebApps;", desktop)
+
+    def test_category_name_comes_from_config(self):
+        self.config["category"] = "Applications distantes"
+        self.refresh()
+        directory = rdwebapps.DESKTOP_DIRECTORY_PATH.read_text(encoding="utf-8")
+        self.assertIn("Name=Applications distantes", directory)
+
+    def test_empty_category_falls_back_to_network(self):
+        self.refresh()
+        self.config["category"] = ""
+        self.refresh()
+        self.assertFalse(rdwebapps.MENU_PATH.exists())
+        self.assertFalse(rdwebapps.DESKTOP_DIRECTORY_PATH.exists())
+        desktop = (rdwebapps.APPLICATIONS_DIR / "rdwebapps-comptabilite.desktop").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Categories=Network;", desktop)
 
     def test_refresh_removes_icon_when_the_feed_drops_it(self):
         self.refresh()

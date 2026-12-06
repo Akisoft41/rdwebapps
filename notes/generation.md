@@ -74,6 +74,29 @@ specification. The `Icon=` line is omitted when the feed has no usable icon.
 All files are written atomically (temporary file, `fsync`, `os.replace`), so
 an interrupted refresh never leaves a truncated launcher.
 
+## Menu category
+
+Cinnamon builds its category list from the XDG menu tree, not from
+`Categories=` alone. The system menu file uses `<DefaultMergeDirs/>`, so a
+merge fragment is the supported hook:
+
+- `~/.config/menus/cinnamon-applications-merged/rdwebapps.menu` adds a
+  top-level menu named `RDWebApps` that includes the same category;
+- `~/.local/share/desktop-directories/rdwebapps.directory` supplies the
+  display name (the `category` value) and the icon.
+
+Launchers carry `Categories=RDWebApps;`. With an empty `category`, the two
+files are removed and launchers use `Categories=Network;`.
+
+The menu name (`RDWebApps`) is fixed on purpose: the label can contain spaces,
+accents or capitals without affecting the include. Renaming the category is
+one configuration edit and a refresh.
+
+Verified by loading `/etc/xdg/menus/cinnamon-applications.menu` with `CMenu`:
+the tree contains a top-level `RDWebApps` directory labelled `RemoteApps`
+holding the 24 entries. The running menu applet may need a reopen (or
+`cinnamon --replace`) to show a newly created category.
+
 ## Purge
 
 Two passes, both limited to what this program generated:

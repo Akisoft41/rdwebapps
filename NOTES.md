@@ -259,6 +259,40 @@ arguments and pass them through `stdin` with `/cert:tofu`.
 
 GTK3 management window.
 
+## 2026-12-06 — Custom menu category
+
+### What changed
+
+- `category` added to `config.json`: the display name of the menu category,
+  default `RemoteApps`, empty string to fall back to `Network`.
+- `refresh` writes the XDG menu merge fragment
+  `~/.config/menus/cinnamon-applications-merged/rdwebapps.menu` and the
+  descriptor `~/.local/share/desktop-directories/rdwebapps.directory`, and
+  launchers use `Categories=RDWebApps;`.
+- `login` now keeps unknown configuration keys instead of rewriting the file.
+
+### Findings
+
+- Cinnamon takes its categories from the XDG menu tree, not from the
+  `Categories=` key: an unknown category alone lands in "Other".
+- `cinnamon-applications.menu` uses `<DefaultMergeDirs/>`, so
+  `~/.config/menus/cinnamon-applications-merged/*.menu` is the supported
+  extension point. A Citrix fragment was already using it on this machine.
+- The displayed label comes from the `.directory` file, the menu id from
+  `<Name>`. The id stays `RDWebApps` so the label can be any text.
+
+### Verification
+
+- 40 unit tests pass.
+- Live refresh wrote both files and switched the 24 launchers to
+  `Categories=RDWebApps;`.
+- Loading the menu with `CMenu` shows a top-level `RDWebApps` directory,
+  labelled `RemoteApps`, containing the 24 entries.
+
+### Next step
+
+GTK3 management window.
+
 ## 2026-12-06 — Keyring inspection note
 
 `secret-tool search` prints the secret in clear, exactly like `lookup`; the

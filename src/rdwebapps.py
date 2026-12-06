@@ -45,6 +45,12 @@ DATA_DIR = DATA_HOME / APP_ID
 ICONS_DIR = DATA_DIR / "icons"
 APPLICATIONS_DIR = DATA_HOME / "applications"
 MANIFEST_PATH = DATA_DIR / "manifest.json"
+MENU_PATH = CONFIG_HOME / "menus" / "cinnamon-applications-merged" / f"{APP_ID}.menu"
+DESKTOP_DIRECTORY_PATH = DATA_HOME / "desktop-directories" / f"{APP_ID}.directory"
+
+CATEGORY_KEY = "RDWebApps"
+CATEGORY_NETWORK = "Network"
+CATEGORY_DEFAULT = "RemoteApps"
 
 
 def fail(message: str) -> NoReturn:
@@ -203,6 +209,51 @@ def load_config() -> dict[str, str]:
 def save_config(config: dict[str, str]) -> None:
     text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
     write_atomic(CONFIG_PATH, text, 0o600)
+
+
+def category_name(config: dict[str, str]) -> str:
+    value = config.get("category")
+    if value is None:
+        return CATEGORY_DEFAULT
+    return str(value).strip()
+
+
+def category_token(config: dict[str, str]) -> str:
+    return f"{CATEGORY_KEY};" if category_name(config) else f"{CATEGORY_NETWORK};"
+
+
+def write_category_files(name: str) -> None:
+    """Create the menu category, or remove it when the name is empty."""
+    if not name:
+        for path in (MENU_PATH, DESKTOP_DIRECTORY_PATH):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                warn(f"cannot remove {path}: {exc}")
+        return
+
+    menu = (
+        '<!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"\n'
+        ' "http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd">\n'
+        "<Menu>\n"
+        "  <Name>Applications</Name>\n"
+        "  <Menu>\n"
+        f"    <Name>{CATEGORY_KEY}</Name>\n"
+        f"    <Directory>{DESKTOP_DIRECTORY_PATH.name}</Directory>\n"
+        "    <Include>\n"
+        f"      <Category>{CATEGORY_KEY}</Category>\n"
+        "    </Include>\n"
+        "  </Menu>\n"
+        "</Menu>\n"
+    )
+    directory = (
+        "[Desktop Entry]\n"
+        "Type=Directory\n"
+        f"Name={desktop_value(name)}\n"
+        "Icon=applications-internet\n"
+    )
+    write_atomic(MENU_PATH, menu, 0o644)
+    write_atomic(DESKTOP_DIRECTORY_PATH, directory, 0o644)
 
 
 # --- Feed retrieval ---------------------------------------------------------
@@ -628,7 +679,9 @@ def desktop_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
-def desktop_entry(resource: dict[str, object], feed_host: str) -> str:
+def desktop_entry(
+    resource: dict[str, object], feed_host: str, categories: str
+) -> str:
     icon_line = ""
     if resource["icon_file"]:
         icon_line = f"Icon={DATA_DIR / str(resource['icon_file'])}\n"
@@ -640,7 +693,7 @@ def desktop_entry(resource: dict[str, object], feed_host: str) -> str:
         f"Exec={desktop_quote(program_path())} launch {resource['slug']}\n"
         f"{icon_line}"
         "Terminal=false\n"
-        "Categories=Network;\n"
+        f"Categories={categories}\n"
         "StartupNotify=true\n"
         f"X-RDWebApps-ResourceId={desktop_value(str(resource['id']))}\n"
     )
@@ -842,7 +895,8 @@ def cmd_login(args: argparse.Namespace) -> None:
     if lookup_password(account, feed_url) != password:
         fail("the keyring did not return the stored password")
 
-    save_config({"feed_url": feed_url, "domain": domain, "username": username})
+    config.update({"feed_url": feed_url, "domain": domain, "username": username})
+    save_config(config)
     print(f"Stored {account} for {feed_url} in the keyring ({KEYRING_SERVICE}).")
 
 
@@ -882,6 +936,9 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
         if not resources:
             fail("no RemoteApp could be read from the feed; nothing changed")
 
+        categories = category_token(config)
+        write_category_files(category_name(config))
+
         _, previous = parse_manifest()
         assign_slugs(resources, previous)
 
@@ -909,7 +966,7 @@ def cmd_refresh(_args: argparse.Namespace) -> None:
 
             write_atomic(
                 APPLICATIONS_DIR / str(resource["desktop_file"]),
-                desktop_entry(resource, host),
+                desktop_entry(resource, host, categories),
                 0o644,
             )
             new_ids.add(str(resource["id"]))

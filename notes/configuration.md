@@ -8,12 +8,14 @@
 {
   "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
   "domain": "EXAMPLE",
-  "username": "alice"
+  "username": "alice",
+  "category": "RemoteApps"
 }
 ```
 
 Written atomically: temporary file in the same directory, `fsync`, then
 `os.replace`. The file is not a secret, but it is not world-readable either.
+`login` only updates its own keys and keeps the others (such as `category`).
 
 ## Feed address
 
@@ -86,6 +88,19 @@ Remove an entry:
 secret-tool clear service rdwebapps account 'EXAMPLE\alice' \
   feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
 ```
+
+## Menu category
+
+`category` is the display name of the menu category that groups the
+applications:
+
+- absent → `RemoteApps`;
+- `""` → no custom category; launchers fall back to `Network;` and the two
+  generated files are removed;
+- any other value → used as the category label, spaces and accents included.
+
+The technical category name stays `RDWebApps`; only the label changes, so the
+menu include never depends on user text.
 
 ## Non-interactive use
 
