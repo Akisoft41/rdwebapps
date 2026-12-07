@@ -1330,7 +1330,7 @@ def run_gui() -> None:
         import gi
 
         gi.require_version("Gtk", "3.0")
-        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
     except (ImportError, ValueError) as exc:
         fail(f"GTK3/PyGObject is not available: {exc}")
 
@@ -1398,11 +1398,16 @@ def run_gui() -> None:
             box.pack_start(image, False, False, 0)
 
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            labels.set_valign(Gtk.Align.CENTER)
             title = Gtk.Label(xalign=0)
+            title.set_ellipsize(Pango.EllipsizeMode.END)
+            title.set_max_width_chars(20)
             title.set_markup(
                 f"<b>{GLib.markup_escape_text(str(resource.get('title', self.slug)))}</b>"
             )
             slug = Gtk.Label(xalign=0, label=self.slug)
+            slug.set_ellipsize(Pango.EllipsizeMode.END)
+            slug.set_max_width_chars(20)
             slug.get_style_context().add_class("dim-label")
             labels.pack_start(title, False, False, 0)
             labels.pack_start(slug, False, False, 0)
@@ -1415,6 +1420,8 @@ def run_gui() -> None:
         def __init__(self, resource: dict[str, object]) -> None:
             super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             self.slug = str(resource["slug"])
+            self.set_size_request(210, -1)
+            self.set_valign(Gtk.Align.START)
             self.set_border_width(6)
             self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
@@ -1429,11 +1436,16 @@ def run_gui() -> None:
             self.pack_start(image, False, False, 0)
 
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            labels.set_valign(Gtk.Align.CENTER)
             title = Gtk.Label(xalign=0)
+            title.set_ellipsize(Pango.EllipsizeMode.END)
+            title.set_max_width_chars(20)
             title.set_markup(
                 f"<b>{GLib.markup_escape_text(str(resource.get('title', self.slug)))}</b>"
             )
             slug = Gtk.Label(xalign=0, label=self.slug)
+            slug.set_ellipsize(Pango.EllipsizeMode.END)
+            slug.set_max_width_chars(20)
             slug.get_style_context().add_class("dim-label")
             labels.pack_start(title, False, False, 0)
             labels.pack_start(slug, False, False, 0)
@@ -1515,6 +1527,8 @@ def run_gui() -> None:
             self.flowbox = Gtk.FlowBox()
             self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.flowbox.set_activate_on_single_click(False)
+            self.flowbox.set_homogeneous(False)
+            self.flowbox.set_valign(Gtk.Align.START)
             self.flowbox.set_column_spacing(6)
             self.flowbox.set_row_spacing(6)
             self.flowbox.set_margin_start(8)

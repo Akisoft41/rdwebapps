@@ -13,8 +13,9 @@
   - **List**: full-width rows (icon, title, slug);
   - **Grid**: `Gtk.IconView`, icons at 48 px, titles below, columns fitted to
     the width;
-  - **Columns**: `Gtk.FlowBox` of compact cards (icon 24 px, title, slug) that
-    wrap into columns.
+  - **Columns**: `Gtk.FlowBox` of compact cards (icon 24 px, title, slug) of
+    fixed width (210 px) with ellipsized titles, packed left to right and
+    wrapped into as many columns as the width allows.
 - **Status line**: the manifest's `refreshed` timestamp, in local time.
 
 `Double-click` or `Enter` launches the application through the same `launch()`

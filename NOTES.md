@@ -497,3 +497,12 @@ All three are rebuilt from the manifest on each refresh and live in a
 `Gtk.Stack`; activation launches the application in every view. The selected
 view is saved in `window.json` with the geometry. Feed icons are 32×32, so the
 grid scales them to 48 px.
+
+### Follow-up — columns layout
+
+The first columns layout used homogeneous, stretched cards: two very wide
+entries per row with a large empty area. Cards now have a fixed width
+(210 px), their titles and slugs are ellipsized, and the flow box is not
+homogeneous: at the default window width three compact columns fit, and the
+number follows the window width. A screenshot check showed the cards aligned
+on the icon and the rows compact.
