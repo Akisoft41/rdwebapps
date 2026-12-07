@@ -82,7 +82,13 @@ holds only the feed and the account:
   "feed_url": "https://rds.example.com/RDWeb/Feed/webfeed.aspx",
   "domain": "EXAMPLE",
   "username": "alice",
-  "category": "RemoteApps"
+  "category": "RemoteApps",
+  "redirections": {
+    "clipboard": true,
+    "printers": "none",
+    "printer_name": "",
+    "directory": null
+  }
 }
 ```
 
@@ -95,6 +101,11 @@ fails at login instead of at the first refresh.
 category and removes the custom one. The category is added through the XDG
 menu merge directory that Cinnamon reads, so renaming it is only a
 configuration change followed by a refresh.
+
+`redirections` decides what is shared with the remote session: the clipboard,
+the printers (`none`, `default`, `all` or `custom` with `printer_name`) and one
+local `directory`, shared as a drive. The `.rdp` file's own redirection keys
+are ignored. Details: [`notes/configuration.md`](notes/configuration.md).
 
 ### Generated files
 
@@ -116,8 +127,8 @@ Details: [`notes/generation.md`](notes/generation.md).
 `launch` starts `xfreerdp3 /args-from:stdin` and writes the arguments there,
 so the password lives only in the pipe and in FreeRDP's memory. It needs a
 graphical session and refuses to start when `DISPLAY` is unset. Clipboard,
-the default printer and local drives are forwarded when the `.rdp` file asks
-for them. Details: [`notes/launch.md`](notes/launch.md).
+printers and a shared directory come from the `redirections` configuration,
+not from the `.rdp` defaults. Details: [`notes/launch.md`](notes/launch.md).
 
 ### Management window
 

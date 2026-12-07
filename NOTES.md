@@ -452,3 +452,28 @@ succeeded moments later. The curl configuration now retries transient errors
 three times, two seconds apart (`retry`, `retry-delay`, `retry-connrefused`,
 `retry-max-time`). The next refresh completed (24 applications, 24 icons,
 about 45 s because of the retries).
+
+## 2026-12-07 — Redirections configured by the user
+
+### What changed
+
+- `redirections` in `config.json`: `clipboard` (bool), `printers`
+  (`none`/`default`/`all`/`custom`), `printer_name`, and one `directory`.
+- `launch` no longer follows the `.rdp` redirection keys: the published file
+  describes what the collection allows, the client now decides.
+- The Account dialog gained a "Redirections" section: clipboard check box,
+  printer mode list, editable printer name populated from `lpstat -e`, and a
+  shared directory with a folder picker.
+- CUPS helpers run `lpstat` with `LC_ALL=C`: default printer, existence check
+  and printer list.
+- Behaviour: `default` without a CUPS default redirects nothing; `custom` with
+  a missing or invalid name redirects nothing and warns; the directory must be
+  absolute, exist and contain no comma.
+
+### Verification
+
+- 56 unit tests, including the redirection parsing and the saved values.
+- GUI smoke test: custom printer prefilled and enabled in the dialog.
+- Real `.rdp` with the three configurations: defaults give `+clipboard`, "all"
+  plus `/tmp` give `/printer` and `/drive:shared,/tmp`, the custom printer is
+  detected by `lpstat`. The arguments parse in `xfreerdp3` without a display.

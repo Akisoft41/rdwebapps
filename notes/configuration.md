@@ -104,6 +104,35 @@ applications:
 The technical category name stays `RDWebApps`; only the label changes, so the
 menu include never depends on user text.
 
+## Redirections
+
+`redirections` decides what is shared with the remote session. The `.rdp`
+file's `redirectclipboard`, `redirectprinters` and `drivestoredirect` keys are
+ignored: they describe defaults, not obligations.
+
+```json
+"redirections": {
+  "clipboard": true,
+  "printers": "none",
+  "printer_name": "",
+  "directory": null
+}
+```
+
+- `clipboard`: share the clipboard (`+clipboard` / `-clipboard`).
+- `printers`: `none`, `default`, `all` or `custom`.
+  - `default` resolves the CUPS default with `lpstat -d`; when none is
+    configured, no printer is redirected.
+  - `custom` uses `printer_name`, which must exist in CUPS; otherwise no
+    printer is redirected and a warning is printed.
+  - `all` redirects every local CUPS printer.
+- `directory`: one local directory shared as the `shared` drive. `~` is
+  expanded, the path must be absolute, exist, and contain no comma. `null` or
+  an empty string means nothing is shared.
+
+Defaults when the section or a key is missing: clipboard on, no printer, no
+directory. The Account dialog edits the same values.
+
 ## Non-interactive use
 
 `login` needs a terminal for the interactive questions and the password

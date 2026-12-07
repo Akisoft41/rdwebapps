@@ -26,9 +26,9 @@ Nothing is fetched from the network at launch time.
 | `remoteapplicationcmdline` | `cmd:<command>` inside `/app:` |
 | `remoteapplicationname` | `name:<display name>` inside `/app:` |
 | `loadbalanceinfo` | `/load-balance-info:<value>` |
-| `redirectclipboard` | `+clipboard`, or `-clipboard` when `0` |
-| `redirectprinters` | `/printer` (default printer) |
-| `redirectdrives` + `drivestoredirect` | `+drives` when all drives, `+home-drive` otherwise |
+| `redirections.clipboard` | `+clipboard` or `-clipboard` |
+| `redirections.printers` | `/printer` (all) or `/printer:<name>` (default/custom) |
+| `redirections.directory` | `/drive:shared,<path>` |
 | — | `/cert:tofu` |
 
 The gateway reuses the account credential; a deployment needing distinct
@@ -59,10 +59,16 @@ with an explicit message instead of a FreeRDP failure.
 
 ## Redirections
 
-Clipboard, default printer and local drives follow the `.rdp` file. FreeRDP
-3.33 uses `+clipboard`/`-clipboard`, `/printer` for the default printer, and
-`+drives` for all mount points (`drivestoredirect:s:*`). A specific drive list
-falls back to `+home-drive`, since Windows drive letters have no meaning here.
+Clipboard, printers and the shared directory come from the `redirections`
+section of `config.json`, not from the `.rdp` file: the published file only
+describes what the collection allows, the client decides.
+
+- clipboard: `+clipboard` or `-clipboard`.
+- printers: `/printer` for all local CUPS printers, `/printer:<name>` for the
+  default printer (resolved with `lpstat -d`) or a named one. No default and
+  no matching name mean no printer is redirected.
+- directory: `/drive:shared,<path>`; the path is expanded, must be absolute,
+  exist and contain no comma.
 
 Smart cards, serial/parallel ports, USB devices and multi-monitor are still
 ignored.

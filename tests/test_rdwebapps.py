@@ -559,30 +559,22 @@ class LaunchArgumentTests(unittest.TestCase):
                 "/app:program:||calc (1),cmd:/u finance.mdb,name:Calculator",
                 "/load-balance-info:tsv://MS Terminal Services Plugin.1.Example",
                 "+clipboard",
-                "/printer",
-                "+drives",
                 "/cert:tofu",
             ],
             args,
         )
 
-    def test_redirections_follow_the_rdp_file(self):
+    def test_redirections_come_from_the_configuration(self):
         values = {"full address": "broker.example.com"}
-        args = rdwebapps.build_launch_args(values, "", "alice", "secret")
-        self.assertIn("+clipboard", args)
-        self.assertNotIn("/printer", args)
-        self.assertNotIn("+drives", args)
-
-        values.update(
-            {
-                "redirectclipboard": "0",
-                "redirectdrives": "1",
-                "drivestoredirect": "C:",
-            }
+        redirections = rdwebapps.Redirections(
+            clipboard=False, printer="/printer", directory=Path("/tmp")
         )
-        args = rdwebapps.build_launch_args(values, "", "alice", "secret")
+        args = rdwebapps.build_launch_args(
+            values, "", "alice", "secret", redirections
+        )
         self.assertIn("-clipboard", args)
-        self.assertIn("+home-drive", args)
+        self.assertIn("/printer", args)
+        self.assertIn("/drive:shared,/tmp", args)
 
     def test_gateway_password_with_comma_is_escaped(self):
         values = rdwebapps.parse_rdp(RDP_TEXT)
@@ -777,6 +769,18 @@ class SaveAccountTests(unittest.TestCase):
             self.config()["feed_url"],
         )
 
+    def test_redirections_are_saved(self):
+        redirections = {
+            "clipboard": False,
+            "printers": "none",
+            "printer_name": "",
+            "directory": None,
+        }
+        rdwebapps.save_account_config(
+            "rds.example.com", r"EXAMPLE\alice", "", "", redirections
+        )
+        self.assertEqual(redirections, self.config()["redirections"])
+
 class KeyringMigrationTests(unittest.TestCase):
     def test_legacy_entry_is_migrated(self):
         calls = []
@@ -824,6 +828,83 @@ class KeyringMigrationTests(unittest.TestCase):
 
         self.assertEqual(2, len(calls))
         self.assertNotIn("store", [c[0] for c in calls])
+
+
+class RedirectionTests(unittest.TestCase):
+    def test_defaults(self):
+        redirect = rdwebapps.load_redirections({})
+        self.assertTrue(redirect.clipboard)
+        self.assertIsNone(redirect.printer)
+        self.assertIsNone(redirect.directory)
+
+    def test_clipboard_and_unknown_values(self):
+        redirect = rdwebapps.load_redirections(
+            {"redirections": {"clipboard": False, "printers": "bogus"}}
+        )
+        self.assertFalse(redirect.clipboard)
+        self.assertIsNone(redirect.printer)
+
+    def test_all_printers(self):
+        redirect = rdwebapps.load_redirections(
+            {"redirections": {"printers": "all"}}
+        )
+        self.assertEqual("/printer", redirect.printer)
+
+    def test_default_printer_resolution(self):
+        with mock.patch.object(rdwebapps, "default_printer", return_value="HP"):
+            redirect = rdwebapps.load_redirections(
+                {"redirections": {"printers": "default"}}
+            )
+        self.assertEqual("/printer:HP", redirect.printer)
+
+        with mock.patch.object(rdwebapps, "default_printer", return_value=None):
+            redirect = rdwebapps.load_redirections(
+                {"redirections": {"printers": "default"}}
+            )
+        self.assertIsNone(redirect.printer)
+
+    def test_custom_printer(self):
+        with mock.patch.object(rdwebapps, "printer_exists", return_value=True):
+            redirect = rdwebapps.load_redirections(
+                {
+                    "redirections": {
+                        "printers": "custom",
+                        "printer_name": "HP_Color",
+                    }
+                }
+            )
+        self.assertEqual("/printer:HP_Color", redirect.printer)
+
+        with mock.patch.object(rdwebapps, "printer_exists", return_value=False):
+            redirect = rdwebapps.load_redirections(
+                {
+                    "redirections": {
+                        "printers": "custom",
+                        "printer_name": "HP_Color",
+                    }
+                }
+            )
+        self.assertIsNone(redirect.printer)
+
+    def test_custom_printer_needs_a_valid_name(self):
+        for name in ["", "a,b", "a b"]:
+            redirect = rdwebapps.load_redirections(
+                {"redirections": {"printers": "custom", "printer_name": name}}
+            )
+            self.assertIsNone(redirect.printer, name)
+
+    def test_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            redirect = rdwebapps.load_redirections(
+                {"redirections": {"directory": tmp}}
+            )
+            self.assertEqual(Path(tmp), redirect.directory)
+
+        for value in ["relative/path", "/does/not/exist/rdwebapps-test"]:
+            with self.assertRaises(rdwebapps.AppError, msg=value):
+                rdwebapps.load_redirections(
+                    {"redirections": {"directory": value}}
+                )
 
 
 if __name__ == "__main__":

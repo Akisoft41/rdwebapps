@@ -50,6 +50,10 @@ domain is shown once, in the Domain field: the account field holds the bare
 user name, and a domain typed there wins over the Domain field (which is
 greyed out in that case).
 
+A "Redirections" section edits the same values as `config.json`: clipboard
+check box, printer mode (None, Default, All, Custom) with an editable printer
+name built from `lpstat -e`, and a shared directory with a folder picker.
+
 - An empty password keeps the secret already stored for that account and feed;
   saving then only rewrites the configuration.
 - If only the feed changes and the account stays the same, the stored secret is

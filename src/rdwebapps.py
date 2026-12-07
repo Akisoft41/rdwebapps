@@ -242,6 +242,94 @@ def category_token(config: dict[str, str]) -> str:
     return f"{CATEGORY_KEY};" if category_name(config) else f"{CATEGORY_NETWORK};"
 
 
+def cups_command(*args: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
+    try:
+        return subprocess.run(
+            ["lpstat", *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess([], 1, "", "")
+
+
+def default_printer() -> str | None:
+    result = cups_command("-d")
+    if result.returncode != 0:
+        return None
+    prefix = "system default destination:"
+    line = result.stdout.strip()
+    if line.lower().startswith(prefix):
+        name = line[len(prefix) :].strip()
+        return name or None
+    return None
+
+
+def printer_exists(name: str) -> bool:
+    return cups_command("-p", name).returncode == 0
+
+
+def cups_printers() -> list[str]:
+    result = cups_command("-e")
+    if result.returncode != 0:
+        return []
+    return sorted(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+
+def load_redirections(config: dict[str, str]) -> Redirections:
+    section = config.get("redirections")
+    if not isinstance(section, dict):
+        section = {}
+
+    clipboard = section.get("clipboard", True)
+    if not isinstance(clipboard, bool):
+        warn("redirections.clipboard must be true or false; using true")
+        clipboard = True
+
+    mode = section.get("printers", "none")
+    if not isinstance(mode, str):
+        warn("redirections.printers must be a string; using none")
+        mode = "none"
+    mode = mode.strip().lower()
+
+    printer: str | None = None
+    if mode == "all":
+        printer = "/printer"
+    elif mode == "default":
+        name = default_printer()
+        if name:
+            printer = f"/printer:{name}"
+    elif mode == "custom":
+        name = str(section.get("printer_name", "")).strip()
+        if not name:
+            warn("redirections.printer_name is empty; no printer redirected")
+        elif not re.fullmatch(r"[A-Za-z0-9._@-]+", name):
+            warn(f"invalid printer name {name!r}; no printer redirected")
+        elif not printer_exists(name):
+            warn(f"printer {name!r} not found; no printer redirected")
+        else:
+            printer = f"/printer:{name}"
+    elif mode != "none":
+        warn(f"unknown redirections.printers value {mode!r}; using none")
+
+    directory: Path | None = None
+    raw_directory = section.get("directory")
+    if raw_directory:
+        path = Path(str(raw_directory)).expanduser()
+        if not path.is_absolute():
+            fail("redirections.directory must be an absolute path")
+        if "," in str(path):
+            fail("redirections.directory cannot contain a comma")
+        if not path.is_dir():
+            fail(f"redirections.directory does not exist: {path}")
+        directory = path
+
+    return Redirections(clipboard=clipboard, printer=printer, directory=directory)
+
+
 def write_category_files(name: str) -> None:
     """Create the menu category, or remove it when the name is empty."""
     if not name:
@@ -320,6 +408,13 @@ class RefreshResult:
     icons: int
     removed: int
     skipped: int
+
+
+@dataclass
+class Redirections:
+    clipboard: bool = True
+    printer: str | None = None
+    directory: Path | None = None
 
 
 @dataclass
@@ -802,8 +897,13 @@ def app_option_value(value: str) -> str:
 
 
 def build_launch_args(
-    values: dict[str, str], domain: str, username: str, password: str
+    values: dict[str, str],
+    domain: str,
+    username: str,
+    password: str,
+    redirections: Redirections | None = None,
 ) -> list[str]:
+    redirections = redirections or Redirections()
     host = values.get("full address") or values.get("alternate full address")
     if not host:
         fail("the .rdp file has no full address")
@@ -845,19 +945,11 @@ def build_launch_args(
     if load_balance:
         args.append(f"/load-balance-info:{load_balance}")
 
-    if values.get("redirectclipboard", "1") == "1":
-        args.append("+clipboard")
-    else:
-        args.append("-clipboard")
-
-    if values.get("redirectprinters") == "1":
-        args.append("/printer")
-
-    if values.get("redirectdrives") == "1":
-        if "*" in values.get("drivestoredirect", ""):
-            args.append("+drives")
-        else:
-            args.append("+home-drive")
+    args.append("+clipboard" if redirections.clipboard else "-clipboard")
+    if redirections.printer:
+        args.append(redirections.printer)
+    if redirections.directory is not None:
+        args.append(f"/drive:shared,{redirections.directory}")
 
     args.append("/cert:tofu")
     return args
@@ -924,7 +1016,11 @@ def store_login(feed_url: str, domain: str, username: str, password: str) -> Non
 
 
 def save_account_config(
-    feed: str, account_input: str, domain_input: str, password: str
+    feed: str,
+    account_input: str,
+    domain_input: str,
+    password: str,
+    redirections: dict[str, object] | None = None,
 ) -> None:
     """Validate and persist the account dialog fields."""
     if not account_input:
@@ -938,6 +1034,10 @@ def save_account_config(
 
     if password:
         store_login(feed_url, domain, username, password)
+        if redirections is not None:
+            config = load_config()
+            config["redirections"] = redirections
+            save_config(config)
         return
 
     config = load_config()
@@ -948,6 +1048,8 @@ def save_account_config(
         )
 
     config.update({"feed_url": feed_url, "domain": domain, "username": username})
+    if redirections is not None:
+        config["redirections"] = redirections
     save_config(config)
 
 
@@ -1203,11 +1305,13 @@ def launch(slug: str) -> None:
         fail("no X display available; launch needs a graphical session")
 
     values = parse_rdp(text)
+    redirections = load_redirections(config)
     rdp_args = build_launch_args(
         values,
         config.get("domain", ""),
         config["username"],
         password,
+        redirections,
     )
     run_rdp_client(find_rdp_client(), rdp_args)
 
@@ -1454,9 +1558,17 @@ def run_gui() -> None:
 
         def on_account(self, _button) -> None:
             config = load_config()
+            redirections = config.get("redirections")
+            if not isinstance(redirections, dict):
+                redirections = {}
+            printer_mode = str(redirections.get("printers", "none"))
+            if printer_mode not in {"none", "default", "all", "custom"}:
+                printer_mode = "none"
 
-            dialog = Gtk.Dialog(title="Account", transient_for=self, modal=True)
-            dialog.set_default_size(700, -1)
+            dialog = Gtk.Dialog(
+                title="Account and redirections", transient_for=self, modal=True
+            )
+            dialog.set_default_size(720, -1)
             dialog.add_buttons(
                 "Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK
             )
@@ -1484,7 +1596,7 @@ def run_gui() -> None:
                 domain_entry.set_sensitive("\\" not in text and "@" not in text)
 
             account_entry.connect("changed", update_domain_sensitivity)
-            update_domain_sensitivity()
+
             password_entry = Gtk.Entry(visibility=False)
             password_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
             password_entry.set_placeholder_text(
@@ -1497,37 +1609,139 @@ def run_gui() -> None:
                 lambda button: password_entry.set_visibility(button.get_active()),
             )
 
+            clipboard_check = Gtk.CheckButton(label="Share the clipboard")
+            clipboard_check.set_active(redirections.get("clipboard", True) is not False)
+
+            printer_combo = Gtk.ComboBoxText()
+            for value, label in (
+                ("none", "None"),
+                ("default", "Default printer"),
+                ("all", "All printers"),
+                ("custom", "Custom printer…"),
+            ):
+                printer_combo.append(value, label)
+            printer_combo.set_active_id(printer_mode)
+
+            printer_name_combo = Gtk.ComboBoxText.new_with_entry()
+            for name in cups_printers():
+                printer_name_combo.append_text(name)
+            saved_name = str(redirections.get("printer_name", ""))
+            if saved_name:
+                printer_name_combo.get_child().set_text(saved_name)
+            printer_name_combo.set_sensitive(printer_mode == "custom")
+            printer_combo.connect(
+                "changed",
+                lambda *_args: printer_name_combo.set_sensitive(
+                    printer_combo.get_active_id() == "custom"
+                ),
+            )
+
+            directory_entry = Gtk.Entry(text=str(redirections.get("directory") or ""))
+            directory_entry.set_hexpand(True)
+            browse_button = Gtk.Button(label="Browse…")
+            directory_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            directory_box.pack_start(directory_entry, True, True, 0)
+            directory_box.pack_start(browse_button, False, False, 0)
+
+            def browse_directory(_button) -> None:
+                chooser = Gtk.FileChooserDialog(
+                    title="Shared directory",
+                    transient_for=dialog,
+                    action=Gtk.FileChooserAction.SELECT_FOLDER,
+                )
+                chooser.add_buttons(
+                    "Cancel", Gtk.ResponseType.CANCEL, "Select", Gtk.ResponseType.OK
+                )
+                if directory_entry.get_text():
+                    chooser.set_filename(directory_entry.get_text())
+                if chooser.run() == Gtk.ResponseType.OK:
+                    directory_entry.set_text(chooser.get_filename() or "")
+                chooser.destroy()
+
+            browse_button.connect("clicked", browse_directory)
+
             error_label = Gtk.Label(xalign=0)
             error_label.set_line_wrap(True)
             error_label.get_style_context().add_class("error")
             error_label.set_no_show_all(True)
 
-            controls = [
-                ("Feed URL or host", feed_entry),
-                ("Account", account_entry),
-                ("Domain (optional)", domain_entry),
-                ("Password", password_entry),
-                ("", show_password),
-            ]
-            for index, (label, widget) in enumerate(controls):
-                if label:
-                    grid.attach(Gtk.Label(label=label, xalign=0), 0, index, 1, 1)
-                grid.attach(widget, 1, index, 1, 1)
+            row = 0
+
+            def add_row(label: str, widget, colspan: int = 1) -> None:
+                nonlocal row
+                grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+                grid.attach(widget, 1, row, colspan, 1)
                 if isinstance(widget, Gtk.Entry):
                     widget.set_activates_default(True)
-            grid.attach(error_label, 1, len(controls), 1, 1)
+                row += 1
 
+            add_row("Feed URL or host", feed_entry)
+            add_row("Account", account_entry)
+            add_row("Domain (optional)", domain_entry)
+            add_row("Password", password_entry)
+            add_row("", show_password)
+
+            separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+            grid.attach(separator, 0, row, 2, 1)
+            row += 1
+            heading = Gtk.Label(xalign=0)
+            heading.set_markup("<b>Redirections</b>")
+            grid.attach(heading, 0, row, 2, 1)
+            row += 1
+
+            add_row("Clipboard", clipboard_check)
+            add_row("Printers", printer_combo)
+            add_row("Printer name", printer_name_combo)
+            add_row("Shared directory", directory_box)
+            grid.attach(error_label, 1, row, 1, 1)
+
+            update_domain_sensitivity()
             dialog.show_all()
             while True:
                 if dialog.run() != Gtk.ResponseType.OK:
                     dialog.destroy()
                     return
+
+                mode = printer_combo.get_active_id() or "none"
+                name = ""
+                if mode == "custom":
+                    child = printer_name_combo.get_child()
+                    name = child.get_text().strip() if child is not None else ""
+                    if not name:
+                        error_label.set_text(
+                            "a printer name is required for a custom printer"
+                        )
+                        error_label.show()
+                        continue
+                    if not re.fullmatch(r"[A-Za-z0-9._@-]+", name):
+                        error_label.set_text("invalid printer name")
+                        error_label.show()
+                        continue
+
+                directory_text = directory_entry.get_text().strip()
+                directory_value = None
+                if directory_text:
+                    path = Path(directory_text).expanduser()
+                    if not path.is_absolute() or not path.is_dir():
+                        error_label.set_text(
+                            "the shared directory must be an existing absolute path"
+                        )
+                        error_label.show()
+                        continue
+                    directory_value = str(path)
+
                 try:
                     save_account_config(
                         feed_entry.get_text().strip(),
                         account_entry.get_text().strip(),
                         domain_entry.get_text().strip(),
                         password_entry.get_text(),
+                        {
+                            "clipboard": clipboard_check.get_active(),
+                            "printers": mode,
+                            "printer_name": name,
+                            "directory": directory_value,
+                        },
                     )
                 except AppError as exc:
                     error_label.set_text(str(exc))
