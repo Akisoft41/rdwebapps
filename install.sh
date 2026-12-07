@@ -7,9 +7,11 @@ SOURCE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SOURCE=$SOURCE_DIR/src/rdwebapps.py
 BIN_DIR=${XDG_BIN_HOME:-$HOME/.local/bin}
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+APPS_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 TARGET=$BIN_DIR/$APP
 SERVICE=$UNIT_DIR/$APP-refresh.service
 TIMER=$UNIT_DIR/$APP-refresh.timer
+LAUNCHER=$APPS_DIR/$APP.desktop
 
 usage() {
     cat <<EOF
@@ -29,12 +31,16 @@ uninstall() {
     systemctl --user disable --now "$APP-refresh.timer" 2>/dev/null || true
     rm -f "$SERVICE" "$TIMER"
     systemctl --user daemon-reload 2>/dev/null || true
+    rm -f "$LAUNCHER"
     if [ -L "$TARGET" ]; then
         rm -f "$TARGET"
     elif [ -e "$TARGET" ]; then
         echo "$TARGET is not a symlink; left in place." >&2
     fi
-    echo "Removed the command link and the systemd units."
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    fi
+    echo "Removed the command link, the menu entry and the systemd units."
     echo "The configuration and the keyring entry were kept."
 }
 
@@ -64,9 +70,26 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
-mkdir -p "$BIN_DIR" "$UNIT_DIR"
+mkdir -p "$BIN_DIR" "$UNIT_DIR" "$APPS_DIR"
 chmod +x "$SOURCE"
 ln -sfn "$SOURCE" "$TARGET"
+
+cat >"$LAUNCHER" <<EOF
+[Desktop Entry]
+Type=Application
+Name=RemoteApps manager
+Comment=Manage RemoteApps from an RD Web feed
+Exec=$TARGET gui
+Icon=applications-internet
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+Keywords=remoteapp;rdp;rds;
+EOF
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+fi
 
 cat >"$SERVICE" <<EOF
 [Unit]
@@ -103,6 +126,7 @@ echo "Installed $APP:"
 echo "  command  $TARGET -> $SOURCE"
 echo "  service  $SERVICE"
 echo "  timer    $TIMER"
+echo "  menu     $LAUNCHER"
 
 if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/$APP/config.json" ]; then
     echo

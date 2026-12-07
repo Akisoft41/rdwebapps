@@ -60,9 +60,10 @@ From the checkout:
 ```
 
 The script checks the dependencies, links `rdwebapps` into `~/.local/bin`,
-writes the systemd user units under `~/.config/systemd/user/`, and enables the
-refresh timer: two minutes after login, then daily at 08:00, with a missed run
-caught up (`Persistent=true`).
+writes the systemd user units under `~/.config/systemd/user/`, adds a
+**RemoteApps manager** entry to the menu (Accessories), and enables the refresh
+timer: two minutes after login, then daily at 08:00, with a missed run caught
+up (`Persistent=true`).
 
 The service runs `refresh` without a display and needs the login keyring
 unlocked. `journalctl --user -u rdwebapps-refresh` shows its output.

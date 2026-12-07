@@ -531,3 +531,8 @@ on the icon and the rows compact.
 
 `~/.local/bin` is not in `PATH` on this machine; the script warns. The
 launchers use absolute paths, so the menu works regardless.
+
+The install script also writes `~/.local/share/applications/rdwebapps.desktop`
+so the management window has a menu entry, "RemoteApps manager" under
+Accessories, instead of requiring a terminal. `desktop-file-validate` accepts
+it; `--uninstall` removes it.

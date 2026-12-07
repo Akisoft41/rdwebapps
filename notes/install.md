@@ -9,7 +9,10 @@
    the installed command; nothing is copied.
 3. Writes `~/.config/systemd/user/rdwebapps-refresh.service` and
    `.timer`.
-4. Reloads the user manager and enables the timer.
+4. Writes `~/.local/share/applications/rdwebapps.desktop`, a **RemoteApps
+   manager** entry in the Accessories category that runs `rdwebapps gui`.
+5. Reloads the user manager, enables the timer and refreshes the desktop
+   database.
 
 The units:
 
@@ -49,8 +52,8 @@ systemctl --user start rdwebapps-refresh.service
 journalctl --user -u rdwebapps-refresh.service
 ```
 
-`install.sh --uninstall` disables the timer, removes the units, and removes
-the command link if it is a symlink. The configuration in
+`install.sh --uninstall` disables the timer, removes the units, removes the
+menu entry, and removes the command link if it is a symlink. The configuration in
 `~/.config/rdwebapps` and the keyring entry are kept.
 
 ## Notes
