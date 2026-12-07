@@ -1064,11 +1064,15 @@ def load_window_state() -> dict[str, object]:
 
 
 def save_window_state(
-    window: object, geometry: tuple[int, int, int, int] | None = None
+    window: object,
+    geometry: tuple[int, int, int, int] | None = None,
+    view: str | None = None,
 ) -> None:
     state = load_window_state()
     maximized = bool(window.is_maximized())
     state["maximized"] = maximized
+    if view is not None:
+        state["view"] = view
     if not maximized:
         if geometry is None:
             width, height = window.get_size()
@@ -1326,7 +1330,7 @@ def run_gui() -> None:
         import gi
 
         gi.require_version("Gtk", "3.0")
-        from gi.repository import Gdk, GLib, Gtk
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
     except (ImportError, ValueError) as exc:
         fail(f"GTK3/PyGObject is not available: {exc}")
 
@@ -1356,6 +1360,23 @@ def run_gui() -> None:
             ):
                 return True
         return False
+
+    def icon_pixbuf(resource: dict[str, object], size: int):
+        icon_file = resource.get("icon_file")
+        path = DATA_DIR / str(icon_file) if icon_file else None
+        if path is not None and path.is_file():
+            try:
+                return GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(path), size, size, True
+                )
+            except GLib.Error:
+                pass
+        try:
+            return Gtk.IconTheme.get_default().load_icon(
+                "applications-internet", size, Gtk.IconLookupFlags.FORCE_SIZE
+            )
+        except GLib.Error:
+            return None
 
     class ApplicationRow(Gtk.ListBoxRow):
         def __init__(self, resource: dict[str, object]) -> None:
@@ -1389,11 +1410,41 @@ def run_gui() -> None:
 
             self.add(box)
 
+
+    class ApplicationCard(Gtk.Box):
+        def __init__(self, resource: dict[str, object]) -> None:
+            super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.slug = str(resource["slug"])
+            self.set_border_width(6)
+            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
+
+            image = Gtk.Image()
+            icon_file = resource.get("icon_file")
+            icon_path = DATA_DIR / str(icon_file) if icon_file else None
+            if icon_path is not None and icon_path.is_file():
+                image.set_from_file(str(icon_path))
+            else:
+                image.set_from_icon_name("applications-internet", Gtk.IconSize.DND)
+            image.set_pixel_size(24)
+            self.pack_start(image, False, False, 0)
+
+            labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            title = Gtk.Label(xalign=0)
+            title.set_markup(
+                f"<b>{GLib.markup_escape_text(str(resource.get('title', self.slug)))}</b>"
+            )
+            slug = Gtk.Label(xalign=0, label=self.slug)
+            slug.get_style_context().add_class("dim-label")
+            labels.pack_start(title, False, False, 0)
+            labels.pack_start(slug, False, False, 0)
+            self.pack_start(labels, True, True, 0)
+
     class ManagementWindow(Gtk.Window):
         def __init__(self) -> None:
             super().__init__(title="RemoteApps")
             self.set_default_size(640, 560)
             self.set_icon_name("applications-internet")
+            self.view_mode = "list"
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1414,9 +1465,23 @@ def run_gui() -> None:
             self.account_button.connect("clicked", self.on_account)
             toolbar.pack_start(self.account_button, False, False, 0)
 
+            self.view_label = Gtk.Label(label="View")
+            self.view_label.get_style_context().add_class("dim-label")
+            self.view_combo = Gtk.ComboBoxText()
+            for value, label in (
+                ("list", "List"),
+                ("grid", "Grid"),
+                ("columns", "Columns"),
+            ):
+                self.view_combo.append(value, label)
+            self.view_combo.set_tooltip_text("Application view")
+            self.view_combo.connect("changed", self.on_view_changed)
+
             self.count_label = Gtk.Label(xalign=1)
             self.count_label.get_style_context().add_class("dim-label")
             toolbar.pack_end(self.count_label, True, True, 0)
+            toolbar.pack_end(self.view_combo, False, False, 0)
+            toolbar.pack_end(self.view_label, False, False, 0)
 
             self.info_bar = Gtk.InfoBar()
             self.info_bar.set_no_show_all(True)
@@ -1434,7 +1499,39 @@ def run_gui() -> None:
             self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.listbox.set_activate_on_single_click(False)
             self.listbox.connect("row-activated", self.on_row_activated)
-            scrolled.add(self.listbox)
+
+            self.grid_model = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str)
+            self.grid_view = Gtk.IconView.new_with_model(self.grid_model)
+            self.grid_view.set_pixbuf_column(0)
+            self.grid_view.set_text_column(1)
+            self.grid_view.set_item_width(120)
+            self.grid_view.set_columns(-1)
+            self.grid_view.set_spacing(6)
+            self.grid_view.set_margin(8)
+            self.grid_view.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.grid_view.set_activate_on_single_click(False)
+            self.grid_view.connect("item-activated", self.on_grid_activated)
+
+            self.flowbox = Gtk.FlowBox()
+            self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.flowbox.set_activate_on_single_click(False)
+            self.flowbox.set_column_spacing(6)
+            self.flowbox.set_row_spacing(6)
+            self.flowbox.set_margin_start(8)
+            self.flowbox.set_margin_end(8)
+            self.flowbox.set_margin_top(8)
+            self.flowbox.set_margin_bottom(8)
+            self.flowbox.connect("child-activated", self.on_flowbox_activated)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+            for widget, name in (
+                (self.listbox, "list"),
+                (self.grid_view, "grid"),
+                (self.flowbox, "columns"),
+            ):
+                self.stack.add_named(widget, name)
+            scrolled.add(self.stack)
 
             self.status_label = Gtk.Label(xalign=0)
             self.status_label.set_margin_start(8)
@@ -1446,6 +1543,7 @@ def run_gui() -> None:
 
             self.reload()
             self.restore_geometry()
+            self.restore_view()
             self._geometry: tuple[int, int, int, int] | None = None
             self.connect("configure-event", self.on_configure)
             self.connect("destroy", self.on_destroy)
@@ -1483,11 +1581,14 @@ def run_gui() -> None:
             return False
 
         def on_destroy(self, _window) -> None:
-            save_window_state(self, self._geometry)
+            save_window_state(self, self._geometry, self.view_mode)
 
         def reload(self) -> None:
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
+            self.grid_model.clear()
+            for child in self.flowbox.get_children():
+                self.flowbox.remove(child)
 
             manifest, _ = parse_manifest()
             resources = [
@@ -1501,6 +1602,14 @@ def run_gui() -> None:
 
             for resource in resources:
                 self.listbox.add(ApplicationRow(resource))
+                self.grid_model.append(
+                    [
+                        icon_pixbuf(resource, 48),
+                        str(resource.get("title") or resource["slug"]),
+                        str(resource["slug"]),
+                    ]
+                )
+                self.flowbox.add(ApplicationCard(resource))
 
             count = len(resources)
             self.count_label.set_text(
@@ -1517,7 +1626,42 @@ def run_gui() -> None:
                 self.listbox.add(row)
 
             self.listbox.show_all()
+            self.grid_view.show_all()
+            self.flowbox.show_all()
             self.info_bar.hide()
+
+        def restore_view(self) -> None:
+            state = load_window_state()
+            view = state.get("view")
+            if view not in {"list", "grid", "columns"}:
+                view = "list"
+            self.view_mode = view
+            self.view_combo.set_active_id(view)
+            self.stack.set_visible_child_name(view)
+
+        def on_view_changed(self, combo) -> None:
+            mode = combo.get_active_id() or "list"
+            self.view_mode = mode
+            self.stack.set_visible_child_name(mode)
+
+        def launch_slug(self, slug: str) -> None:
+            try:
+                launch(slug)
+            except AppError as exc:
+                self.show_error(str(exc))
+
+        def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
+            self.launch_slug(row.slug)
+
+        def on_grid_activated(self, _view, path) -> None:
+            tree_iter = self.grid_model.get_iter(path)
+            self.launch_slug(str(self.grid_model.get_value(tree_iter, 2)))
+
+        def on_flowbox_activated(self, _box, child) -> None:
+            card = child.get_child()
+            slug = getattr(card, "slug", None)
+            if slug:
+                self.launch_slug(str(slug))
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
             try:

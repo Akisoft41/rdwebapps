@@ -482,3 +482,18 @@ about 45 s because of the retries).
 
 The toolbar button and dialog are now called "Config…" / "Configuration",
 since the dialog holds the account, the feed and the redirections.
+
+## 2026-12-07 — Application views
+
+The management window can show the applications in three layouts, chosen from
+a selector in the toolbar:
+
+- **List**: the existing full-width rows.
+- **Grid**: a `Gtk.IconView` with 48 px icons and titles below, columns fitted
+  to the width.
+- **Columns**: a `Gtk.FlowBox` of compact cards (icon, title, slug) that wraps.
+
+All three are rebuilt from the manifest on each refresh and live in a
+`Gtk.Stack`; activation launches the application in every view. The selected
+view is saved in `window.json` with the geometry. Feed icons are 32×32, so the
+grid scales them to 48 px.
