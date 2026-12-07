@@ -506,3 +506,28 @@ entries per row with a large empty area. Cards now have a fixed width
 homogeneous: at the default window width three compact columns fit, and the
 number follows the window width. A screenshot check showed the cards aligned
 on the icon and the rows compact.
+
+## 2026-12-07 — Installation and refresh timer
+
+### What changed
+
+- `install.sh`: checks the dependencies, links `~/.local/bin/rdwebapps` to
+  `src/rdwebapps.py`, writes the systemd user service and timer, enables the
+  timer. `--uninstall` removes the link and the units but keeps the
+  configuration and the keyring entry.
+- Timer: two minutes after login, then daily at 08:00, `Persistent=true`.
+  Service `TimeoutStartSec=600` because the feed can be slow.
+
+### Verification
+
+- Install ran; the symlink and both units are in place.
+- Timer enabled and active, next elapse 08:00.
+- The first run (triggered by `OnStartupSec`) ended with status 0 and
+  `Refreshed 24 applications … 24 icons`; the keyring is reachable from the
+  service. It took about 2.5 minutes because of the retries on the flaky
+  network, hence the 600 s timeout.
+
+### Note
+
+`~/.local/bin` is not in `PATH` on this machine; the script warns. The
+launchers use absolute paths, so the menu works regardless.

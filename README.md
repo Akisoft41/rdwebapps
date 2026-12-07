@@ -51,6 +51,25 @@ Present or available in APT on Debian/Ubuntu derivatives:
 `curl`, `freerdp3-x11`, `libsecret-tools`, `zenity`, `python3-gi`,
 `gir1.2-gtk-3.0`.
 
+## Installation
+
+From the checkout:
+
+```bash
+./install.sh
+```
+
+The script checks the dependencies, links `rdwebapps` into `~/.local/bin`,
+writes the systemd user units under `~/.config/systemd/user/`, and enables the
+refresh timer: two minutes after login, then daily at 08:00, with a missed run
+caught up (`Persistent=true`).
+
+The service runs `refresh` without a display and needs the login keyring
+unlocked. `journalctl --user -u rdwebapps-refresh` shows its output.
+
+Uninstall with `./install.sh --uninstall`; the configuration and the keyring
+entry are kept.
+
 ## Usage
 
 ```bash
@@ -177,6 +196,7 @@ generated path to a temporary directory.
 - `notes/configuration.md` — configuration file and keyring layout
 - `notes/generation.md` — slug, files, launchers and purge
 - `notes/gui.md` — management window behaviour
+- `notes/install.md` — install script, systemd units and timer
 - `notes/launch.md` — .rdp mapping and FreeRDP invocation
 - `notes/rdweb-feed.md` — feed, format, FreeRDP arguments
 
