@@ -5,7 +5,7 @@
 
 ## Layout
 
-- **Toolbar**: Refresh, Account…, and the number of applications on the right.
+- **Toolbar**: Refresh, Config…, and the number of applications on the right.
 - **Error bar**: a `Gtk.InfoBar` hidden by default, used for refresh failures,
   launch errors and account validation problems.
 - **List**: one row per application from the manifest, with its icon, title and
@@ -42,7 +42,7 @@ rebuilt from the manifest.
 Two refreshes cannot overlap: the core keeps its `flock` on
 `.refresh.lock`, and a second one fails with an explicit message.
 
-## Account dialog
+## Configuration dialog
 
 Fields: feed URL or host, account (`user`, `DOMAIN\user` or `user@domain`), an
 optional domain, and the password with a "Show password" checkbox. The stored
@@ -70,7 +70,7 @@ name built from `lpstat -e`, and a shared directory with a folder picker.
 The window is built and shown against the real display in a smoke test (timed
 main loop): title `RemoteApps`, 24 rows, 24 icons loaded from the PNG files,
 count label `24 applications`. Resizing and moving the window writes `window.json`, and the next
-start restores the same geometry. The account dialog is opened with a mocked
+start restores the same geometry. The configuration dialog is opened with a mocked
 response to check its fields (account without the domain, domain in its own
 field). Interactive behaviour (buttons, launching) is checked by hand; no
 display is available in the automated environment.

@@ -477,3 +477,8 @@ about 45 s because of the retries).
 - Real `.rdp` with the three configurations: defaults give `+clipboard`, "all"
   plus `/tmp` give `/printer` and `/drive:shared,/tmp`, the custom printer is
   detected by `lpstat`. The arguments parse in `xfreerdp3` without a display.
+
+## 2026-12-07 — Account button renamed
+
+The toolbar button and dialog are now called "Config…" / "Configuration",
+since the dialog holds the account, the feed and the redirections.

@@ -1022,7 +1022,7 @@ def save_account_config(
     password: str,
     redirections: dict[str, object] | None = None,
 ) -> None:
-    """Validate and persist the account dialog fields."""
+    """Validate and persist the configuration dialog fields."""
     if not account_input:
         fail("an account is required")
     feed_url = normalize_feed_url(feed)
@@ -1410,7 +1410,7 @@ def run_gui() -> None:
             self.refresh_button.connect("clicked", self.on_refresh)
             toolbar.pack_start(self.refresh_button, False, False, 0)
 
-            self.account_button = Gtk.Button(label="Account…")
+            self.account_button = Gtk.Button(label="Config…")
             self.account_button.connect("clicked", self.on_account)
             toolbar.pack_start(self.account_button, False, False, 0)
 
@@ -1566,7 +1566,7 @@ def run_gui() -> None:
                 printer_mode = "none"
 
             dialog = Gtk.Dialog(
-                title="Account and redirections", transient_for=self, modal=True
+                title="Configuration", transient_for=self, modal=True
             )
             dialog.set_default_size(720, -1)
             dialog.add_buttons(
@@ -1751,7 +1751,7 @@ def run_gui() -> None:
 
             dialog.destroy()
             self.reload()
-            self.status_label.set_text("Account saved. Refreshing…")
+            self.status_label.set_text("Configuration saved. Refreshing…")
             self.on_refresh(None)
 
     window = ManagementWindow()

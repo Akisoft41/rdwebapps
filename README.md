@@ -133,7 +133,7 @@ not from the `.rdp` defaults. Details: [`notes/launch.md`](notes/launch.md).
 ### Management window
 
 `rdwebapps gui` opens a GTK3 window listing the applications from the
-manifest, with a refresh button, an account dialog, the time of the last
+manifest, with a refresh button, a configuration dialog, the time of the last
 refresh and an error bar. Double-clicking a row launches the application. The
 window remembers its size and position. GTK is imported only for this
 command, so the core stays usable without PyGObject. Details:
