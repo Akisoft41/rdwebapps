@@ -29,6 +29,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NoReturn
 from urllib.parse import urljoin, urlsplit
@@ -373,7 +374,15 @@ def curl_escape(value: str) -> str:
 
 
 def build_curl_config(
-    feed_url: str, account: str, password: str, cookie: str | None = None
+    feed_url: str,
+    account: str,
+    password: str,
+    cookie: str | None = None,
+    *,
+    connect_timeout: int = 15,
+    max_time: int = 60,
+    retry: int = 3,
+    retry_max_time: int = 120,
 ) -> str:
     lines = [
         f'url = "{curl_escape(feed_url)}"',
@@ -390,15 +399,32 @@ def build_curl_config(
         'proto-redir = "=https"',
         "ntlm",
         "http1.1",
-        "connect-timeout = 15",
-        "max-time = 60",
-        "retry = 3",
+        f"connect-timeout = {connect_timeout}",
+        f"max-time = {max_time}",
+        f"retry = {retry}",
         "retry-delay = 2",
         "retry-connrefused",
-        "retry-max-time = 120",
+        f"retry-max-time = {retry_max_time}",
         "",
     ]
     return "\n".join(lines)
+
+
+# The feed is worth waiting for: it is one request and its failure is fatal.
+FEED_REQUEST = {
+    "connect_timeout": 15,
+    "max_time": 60,
+    "retry": 3,
+    "retry_max_time": 120,
+}
+# A resource file is one of many and is recoverable: fail fast and move on.
+RESOURCE_REQUEST = {
+    "connect_timeout": 8,
+    "max_time": 20,
+    "retry": 1,
+    "retry_max_time": 45,
+}
+RESOURCE_DOWNLOAD_WORKERS = 4
 
 
 @dataclass
@@ -469,8 +495,10 @@ class FeedSession:
         self.password = password
         self.cookie: str | None = None
 
-    def get(self, url: str) -> FeedResponse:
-        return curl_get(url, self.account, self.password, cookie=self.cookie)
+    def get(self, url: str, **limits: int) -> FeedResponse:
+        return curl_get(
+            url, self.account, self.password, cookie=self.cookie, **limits
+        )
 
     def load(self) -> FeedResponse:
         response = self.get(self.feed_url)
@@ -489,7 +517,11 @@ class FeedSession:
         return response
 
     def download(self, url: str) -> FeedResponse | None:
-        response = self.get(url)
+        try:
+            response = self.get(url, **RESOURCE_REQUEST)
+        except AppError as exc:
+            warn(str(exc))
+            return None
         if response.status != "200":
             warn(f"cannot download {url}: HTTP {response.status or 'none'}")
             return None
@@ -525,47 +557,108 @@ def decode_text(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")
 
 
+def previous_resource_files(
+    resource: dict[str, object],
+    previous: dict[str, dict[str, object]],
+) -> tuple[str | None, bytes | None]:
+    """Last known good .rdp text and icon of a resource, when still on disk."""
+    entry = previous.get(str(resource.get("id")))
+    if not entry:
+        return None, None
+
+    rdp_text = None
+    rdp_file = entry.get("rdp_file")
+    if rdp_file:
+        try:
+            rdp_text = (DATA_DIR / str(rdp_file)).read_text(encoding="utf-8")
+        except OSError:
+            pass
+
+    icon = None
+    icon_file = entry.get("icon_file")
+    if icon_file:
+        try:
+            icon = (DATA_DIR / str(icon_file)).read_bytes()
+        except OSError:
+            pass
+    return rdp_text, icon
+
+
 def materialize_resources(
     resources: list[dict[str, object]],
     feed_url: str,
     download,
+    previous: dict[str, dict[str, object]] | None = None,
 ) -> list[dict[str, object]]:
-    """Fetch the .rdp file and icon of resources that only provide addresses."""
-    ready: list[dict[str, object]] = []
-    for resource in resources:
+    """Fetch the .rdp file and icon of resources that only provide addresses.
+
+    Downloads run in a small pool. A resource whose files cannot be fetched
+    keeps its previous .rdp and icon when they are still on disk, so a network
+    hiccup does not remove its launcher.
+    """
+    previous = previous or {}
+
+    def prepare(resource: dict[str, object]) -> dict[str, object] | None:
+        old_rdp, old_icon = previous_resource_files(resource, previous)
+
         rdp = resource.get("rdp")
         if rdp is None:
             url = resolve_resource_url(feed_url, str(resource.get("rdp_url") or ""))
             if not url:
                 warn(f"resource {resource['id']} has no usable RDP address; ignored")
-                continue
+                return None
             response = download(url)
             if response is None:
-                continue
-            rdp = decode_text(response.body)
-            if not rdp.strip():
-                warn(f"resource {resource['id']} has an empty RDP file; ignored")
-                continue
+                if old_rdp is None:
+                    warn(
+                        f"resource {resource['id']} has no previous RDP file "
+                        "to fall back to; ignored"
+                    )
+                    return None
+                rdp = old_rdp
+            else:
+                rdp = decode_text(response.body)
+                if not rdp.strip():
+                    warn(f"resource {resource['id']} has an empty RDP file; ignored")
+                    return None
 
         icon = resource.get("icon")
         if icon is None and resource.get("icon_url"):
             url = resolve_resource_url(feed_url, str(resource["icon_url"]))
             if url:
                 response = download(url)
-                if response is not None:
-                    if response.body.startswith(PNG_SIGNATURE):
-                        icon = response.body
-                    else:
-                        warn(f"the icon of {resource['title']!r} is not a PNG; ignored")
+                if response is None:
+                    icon = old_icon
+                elif response.body.startswith(PNG_SIGNATURE):
+                    icon = response.body
+                else:
+                    warn(f"the icon of {resource['title']!r} is not a PNG; ignored")
 
         resource["rdp"] = rdp
         resource["icon"] = icon
-        ready.append(resource)
+        return resource
+
+    if not resources:
+        return []
+
+    workers = min(RESOURCE_DOWNLOAD_WORKERS, len(resources))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        ready = [
+            prepared for prepared in pool.map(prepare, resources) if prepared
+        ]
     return ready
 
 
 def curl_get(
-    feed_url: str, account: str, password: str, cookie: str | None = None
+    feed_url: str,
+    account: str,
+    password: str,
+    cookie: str | None = None,
+    *,
+    connect_timeout: int = 15,
+    max_time: int = 60,
+    retry: int = 3,
+    retry_max_time: int = 120,
 ) -> FeedResponse:
     body_file = tempfile.NamedTemporaryFile(
         prefix="rdwebapps-feed-", suffix=".xml", delete=False
@@ -584,7 +677,16 @@ def curl_get(
                     "--write-out",
                     "%{http_code}\t%{content_type}\t%{url_effective}",
                 ],
-                input=build_curl_config(feed_url, account, password, cookie),
+                input=build_curl_config(
+                    feed_url,
+                    account,
+                    password,
+                    cookie,
+                    connect_timeout=connect_timeout,
+                    max_time=max_time,
+                    retry=retry,
+                    retry_max_time=retry_max_time,
+                ),
                 text=True,
                 capture_output=True,
                 check=False,
@@ -593,7 +695,9 @@ def curl_get(
             fail("curl is not installed")
 
         if result.returncode != 0:
-            detail = result.stderr.strip() or f"curl exit code {result.returncode}"
+            detail = " ".join(result.stderr.split()) or (
+                f"curl exit code {result.returncode}"
+            )
             fail(f"cannot reach {feed_url}: {detail}")
 
         meta = result.stdout.rstrip("\n").split("\t")
@@ -1156,14 +1260,16 @@ def refresh() -> RefreshResult:
         resources, skipped = parse_feed(data, response.describe())
         if not resources:
             fail("the feed contains no RemoteApp; nothing changed")
-        resources = materialize_resources(resources, feed_url, session.download)
+        _, previous = parse_manifest()
+        resources = materialize_resources(
+            resources, feed_url, session.download, previous
+        )
         if not resources:
             fail("no RemoteApp could be read from the feed; nothing changed")
 
         categories = category_token(config)
         write_category_files(category_name(config))
 
-        _, previous = parse_manifest()
         assign_slugs(resources, previous)
 
         host = urlsplit(feed_url).hostname or feed_url

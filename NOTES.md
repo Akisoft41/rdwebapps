@@ -631,3 +631,24 @@ Verified: with a tile selected and under a warped pointer, the resolved
 background is `(28, 142, 200)` before and after a 500 ms wait, and a
 screenshot shows the darker blue with white text; after switching to List and
 back to Grid, `get_selected_children()` is 0 both times.
+
+## 2026-12-09 — Refresh speed and resilience
+
+A single slow resource download used to abort the whole refresh: `curl_get`
+raised on any error, and 48 files were fetched one after another with 60 s and
+three retries each. A refresh could therefore take minutes, and one bad icon
+was enough to fail it.
+
+- Downloads of `.rdp` files and icons now run in a pool of four workers, one
+  task per application, with the manifest order preserved.
+- The feed keeps its budget (15 s connect, 60 s total, three retries); the
+  resource files get a shorter one (8 s connect, 20 s total, one retry).
+- A failed resource download is a warning: the application keeps the `.rdp`
+  and icon from the previous manifest when they are still on disk, so a
+  network hiccup does not remove its launcher. A resource with no previous
+  copy is dropped, and a feed where nothing survives still fails before
+  writing.
+
+Measured: 25 applications in 12.7 s, against 1 min 57 s for the same command
+earlier today and 2 min 31 s for the previous run. The refresh also picked up
+the new "Explorateur de fichiers" application published in the feed.

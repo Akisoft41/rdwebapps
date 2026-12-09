@@ -4,8 +4,6 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 ## Integration
 
-- [ ] 2026-12-06 — Speed up refresh: resource files are downloaded one by one
-  (about 15 s for 24 applications); consider a small parallel pool
 - [ ] 2026-12-06 — Behaviour when the internal certificate changes (tofu:
   new acceptance)
 - [ ] 2026-12-06 — Check the purge when an application is removed server-side

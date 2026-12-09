@@ -74,6 +74,25 @@ specification. The `Icon=` line is omitted when the feed has no usable icon.
 All files are written atomically (temporary file, `fsync`, `os.replace`), so
 an interrupted refresh never leaves a truncated launcher.
 
+## Downloads
+
+The feed itself is one request: 15 s to connect, 60 s total, up to three
+retries (`FEED_REQUEST`). Its failure is fatal.
+
+The `.rdp` files and icons that the feed only references are fetched by a pool
+of four workers (`RESOURCE_DOWNLOAD_WORKERS`), one task per application, with
+a shorter budget (`RESOURCE_REQUEST`: 8 s to connect, 20 s total, one retry).
+The manifest order is preserved.
+
+A resource download that still fails is a warning, not an error: the
+application keeps the `.rdp` and icon recorded in the previous manifest when
+they are still on disk, so a network hiccup does not remove its launcher. Only
+a resource with no previous copy is dropped. If no resource survives, the
+refresh fails before writing anything.
+
+Measured on the test feed: 25 applications in 12.7 s, against 2 to 4 minutes
+before, when 48 files were downloaded one after another with up to 60 s each.
+
 ## Menu category
 
 Cinnamon builds its category list from the XDG menu tree, not from

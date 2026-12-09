@@ -132,9 +132,12 @@ are ignored. Details: [`notes/configuration.md`](notes/configuration.md).
 `refresh` writes, per RemoteApp: `<slug>.rdp`, `icons/<slug>.png` when the
 feed provides one, and `rdwebapps-<slug>.desktop` in the applications
 directory. The feed either carries the `.rdp` and icon inline or points to
-them; in the latter case each file is downloaded with the same login cookie.
-It also writes the menu category, then removes the launchers of applications
-that disappeared. Only files prefixed `rdwebapps-` are ever deleted.
+them; in the latter case each file is downloaded with the same login cookie,
+four at a time. A file that cannot be fetched is a warning: the application
+keeps its previous `.rdp` and icon when they are still on disk, so a slow
+network does not empty the menu. It also writes the menu category, then
+removes the launchers of applications that disappeared. Only files prefixed
+`rdwebapps-` are ever deleted.
 
 Slugs are derived from the title and stay stable while the resource keeps its
 server ID. A feed without any RemoteApp is treated as an error: the previous

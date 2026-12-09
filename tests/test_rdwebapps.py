@@ -144,6 +144,15 @@ class FeedTests(unittest.TestCase):
         )
         self.assertIn('cookie = ".ASPXAUTH=ABC"', config)
 
+    def test_resource_requests_use_a_shorter_budget(self):
+        config = rdwebapps.build_curl_config(
+            FEED_URL, "alice", "secret", **rdwebapps.RESOURCE_REQUEST
+        )
+        self.assertIn("max-time = 20", config)
+        self.assertIn("connect-timeout = 8", config)
+        self.assertIn("retry = 1", config)
+        self.assertIn("retry-max-time = 45", config)
+
     def test_parse_feed(self):
         resources, skipped = rdwebapps.parse_feed(FEED)
         self.assertEqual(["res-1", "res-2"], [r["id"] for r in resources])
@@ -284,6 +293,63 @@ class ResourceAddressTests(unittest.TestCase):
             ],
             calls,
         )
+
+    def test_materialize_keeps_the_feed_order(self):
+        resources = [
+            {
+                "id": f"r{index}",
+                "title": f"App {index}",
+                "type": "RemoteApp",
+                "rdp": None,
+                "rdp_url": f"https://rds.example.com/rdp/{index}.rdp",
+                "icon": None,
+                "icon_url": None,
+            }
+            for index in range(5)
+        ]
+
+        def download(url):
+            return rdwebapps.FeedResponse(
+                "200", "application/x-rdp", url, b"full address:s:x\r\n"
+            )
+
+        ready = rdwebapps.materialize_resources(resources, FEED_URL, download)
+        self.assertEqual(
+            [f"r{index}" for index in range(5)], [r["id"] for r in ready]
+        )
+
+    def test_materialize_falls_back_to_previous_files(self):
+        resources, _ = rdwebapps.parse_feed(REFERENCED_FEED)
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "icons").mkdir()
+            (data_dir / "old.rdp").write_text(
+                "full address:s:old.example.com\n", encoding="utf-8"
+            )
+            (data_dir / "icons" / "old.png").write_bytes(ICON_BYTES)
+            previous = {
+                resources[0]["id"]: {
+                    "rdp_file": "old.rdp",
+                    "icon_file": "icons/old.png",
+                }
+            }
+            with mock.patch.object(rdwebapps, "DATA_DIR", data_dir):
+                ready = rdwebapps.materialize_resources(
+                    resources, FEED_URL, lambda url: None, previous
+                )
+
+        self.assertEqual(1, len(ready))
+        self.assertEqual("full address:s:old.example.com\n", ready[0]["rdp"])
+        self.assertEqual(ICON_BYTES, ready[0]["icon"])
+
+    def test_materialize_skips_a_resource_without_previous_files(self):
+        resources, _ = rdwebapps.parse_feed(REFERENCED_FEED)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(rdwebapps, "DATA_DIR", Path(tmp)):
+                ready = rdwebapps.materialize_resources(
+                    resources, FEED_URL, lambda url: None, {}
+                )
+        self.assertEqual([], ready)
 
     def test_materialize_refuses_foreign_addresses(self):
         resources = [
