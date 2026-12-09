@@ -615,3 +615,19 @@ leaving the window, and in the columns view): the tile under the pointer gets
 is reported by `get_selected_children`. Note for future scripts:
 `Gdk.Window.get_origin()` returns a three-value struct whose last two values
 are the x and y, not a plain pair.
+
+### Follow-up — selected hover and view switching
+
+- A selected tile under the pointer now uses
+  `mix(@theme_selected_bg_color, #000000, 0.1)`. Without it, `.app-tile:hover`
+  outranks the theme's `flowbox flowboxchild:selected` (two classes against
+  one class and two types) and the tile turned grey instead of a darker blue.
+  The mix resolves to `#1c8ec8`, exactly the colour Mint-Y uses for a hovered
+  selected row.
+- Changing the view in the selector calls `unselect_all()` on the list, the
+  grid and the columns, so a layout switch starts with nothing selected.
+
+Verified: with a tile selected and under a warped pointer, the resolved
+background is `(28, 142, 200)` before and after a 500 ms wait, and a
+screenshot shows the darker blue with white text; after switching to List and
+back to Grid, `get_selected_children()` is 0 both times.

@@ -1347,6 +1347,8 @@ def run_gui() -> None:
                 b".app-tile { border-radius: 4px;"
                 b" transition: background-color 150ms ease; }"
                 b".app-tile:hover { background-color: alpha(@theme_fg_color, 0.05); }"
+                b".app-tile:selected:hover {"
+                b" background-color: mix(@theme_selected_bg_color, #000000, 0.1); }"
             )
         except GLib.Error:
             return
@@ -1736,6 +1738,11 @@ def run_gui() -> None:
             mode = combo.get_active_id() or "list"
             self.view_mode = mode
             self.stack.set_visible_child_name(mode)
+            self.clear_selection()
+
+        def clear_selection(self) -> None:
+            for box in (self.listbox, self.gridbox, self.flowbox):
+                box.unselect_all()
 
         def set_busy(self, slug: str, busy: bool) -> None:
             for icon in self.icons.get(slug, []):

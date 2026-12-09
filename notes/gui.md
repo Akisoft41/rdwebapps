@@ -26,7 +26,14 @@ itself, a flow box does not — so a `:hover` rule alone does nothing. The
 window tracks the child under the pointer on `motion`, `enter` and `leave`,
 sets `PRELIGHT` on it and clears it on the previous one. The `app-tile` class
 then paints `alpha(@theme_fg_color, 0.05)` on hover, the same tint as a list
-row, which follows the theme.
+row, which follows the theme. A selected tile keeps the theme's selection
+colour; under the pointer it switches to
+`mix(@theme_selected_bg_color, #000000, 0.1)`, the same darker blue as a
+hovered selected row (`#1c8ec8` in Mint-Y). Without that rule the generic
+hover would win on specificity and grey out the selection.
+
+Changing the view clears the selection of the three lists, so switching from
+one layout to another starts without a highlighted entry.
 - **Status line**: the manifest's `refreshed` timestamp, in local time.
 
 `Double-click` or `Enter` launches the application through the same `launch()`
