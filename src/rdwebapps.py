@@ -1277,7 +1277,7 @@ def cmd_list(_args: argparse.Namespace) -> None:
         print(f"{item['slug']!s:<{width}}  {item['title']}")
 
 
-def launch(slug: str) -> None:
+def launch(slug: str) -> subprocess.Popen[str]:
     manifest, _ = parse_manifest()
     resources = {
         str(item["slug"]): item
@@ -1317,7 +1317,7 @@ def launch(slug: str) -> None:
         password,
         redirections,
     )
-    run_rdp_client(find_rdp_client(), rdp_args)
+    return run_rdp_client(find_rdp_client(), rdp_args)
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
@@ -1330,12 +1330,28 @@ def run_gui() -> None:
         import gi
 
         gi.require_version("Gtk", "3.0")
-        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+        from gi.repository import Gdk, GLib, Gtk, Pango
     except (ImportError, ValueError) as exc:
         fail(f"GTK3/PyGObject is not available: {exc}")
 
     if not os.environ.get("DISPLAY"):
         fail("no X display available; gui needs a graphical session")
+
+    def install_css() -> None:
+        """Semi-transparent backing behind the launch spinner."""
+        provider = Gtk.CssProvider()
+        try:
+            provider.load_from_data(
+                b".launch-overlay { background-color: rgba(0, 0, 0, 0.55);"
+                b" border-radius: 6px; }"
+            )
+        except GLib.Error:
+            return
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
 
     def refresh_time_text(value: object) -> str:
         if not isinstance(value, str) or not value:
@@ -1361,22 +1377,47 @@ def run_gui() -> None:
                 return True
         return False
 
-    def icon_pixbuf(resource: dict[str, object], size: int):
-        icon_file = resource.get("icon_file")
-        path = DATA_DIR / str(icon_file) if icon_file else None
-        if path is not None and path.is_file():
-            try:
-                return GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                    str(path), size, size, True
-                )
-            except GLib.Error:
-                pass
-        try:
-            return Gtk.IconTheme.get_default().load_icon(
-                "applications-internet", size, Gtk.IconLookupFlags.FORCE_SIZE
-            )
-        except GLib.Error:
-            return None
+    class ApplicationIcon(Gtk.Overlay):
+        """Application icon with a transient spinner while the session starts."""
+
+        def __init__(
+            self, resource: dict[str, object], size: int, spinner_size: int
+        ) -> None:
+            super().__init__()
+            self.slug = str(resource["slug"])
+
+            image = Gtk.Image()
+            icon_file = resource.get("icon_file")
+            icon_path = DATA_DIR / str(icon_file) if icon_file else None
+            if icon_path is not None and icon_path.is_file():
+                image.set_from_file(str(icon_path))
+            else:
+                image.set_from_icon_name("applications-internet", Gtk.IconSize.DND)
+            image.set_pixel_size(size)
+            self.add(image)
+
+            self.overlay = Gtk.Box()
+            self.overlay.get_style_context().add_class("launch-overlay")
+            self.overlay.set_halign(Gtk.Align.CENTER)
+            self.overlay.set_valign(Gtk.Align.CENTER)
+            self.overlay.set_border_width(3)
+            self.overlay.set_no_show_all(True)
+            self.spinner = Gtk.Spinner()
+            self.spinner.set_size_request(spinner_size, spinner_size)
+            self.overlay.pack_start(self.spinner, True, True, 0)
+            self.add_overlay(self.overlay)
+
+        def set_busy(self, busy: bool) -> None:
+            if busy:
+                # no_show_all keeps the overlay hidden at build time; clear it
+                # so show_all() reaches the spinner, then restore it.
+                self.overlay.set_no_show_all(False)
+                self.overlay.show_all()
+                self.overlay.set_no_show_all(True)
+                self.spinner.start()
+            else:
+                self.spinner.stop()
+                self.overlay.hide()
 
     class ApplicationRow(Gtk.ListBoxRow):
         def __init__(self, resource: dict[str, object]) -> None:
@@ -1387,15 +1428,8 @@ def run_gui() -> None:
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             box.set_border_width(8)
 
-            image = Gtk.Image()
-            icon_file = resource.get("icon_file")
-            icon_path = DATA_DIR / str(icon_file) if icon_file else None
-            if icon_path is not None and icon_path.is_file():
-                image.set_from_file(str(icon_path))
-            else:
-                image.set_from_icon_name("applications-internet", Gtk.IconSize.DND)
-            image.set_pixel_size(32)
-            box.pack_start(image, False, False, 0)
+            self.icon = ApplicationIcon(resource, 32, 20)
+            box.pack_start(self.icon, False, False, 0)
 
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             labels.set_valign(Gtk.Align.CENTER)
@@ -1425,15 +1459,8 @@ def run_gui() -> None:
             self.set_border_width(6)
             self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
-            image = Gtk.Image()
-            icon_file = resource.get("icon_file")
-            icon_path = DATA_DIR / str(icon_file) if icon_file else None
-            if icon_path is not None and icon_path.is_file():
-                image.set_from_file(str(icon_path))
-            else:
-                image.set_from_icon_name("applications-internet", Gtk.IconSize.DND)
-            image.set_pixel_size(24)
-            self.pack_start(image, False, False, 0)
+            self.icon = ApplicationIcon(resource, 24, 16)
+            self.pack_start(self.icon, False, False, 0)
 
             labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             labels.set_valign(Gtk.Align.CENTER)
@@ -1451,12 +1478,34 @@ def run_gui() -> None:
             labels.pack_start(slug, False, False, 0)
             self.pack_start(labels, True, True, 0)
 
+    class ApplicationCell(Gtk.Box):
+        """Large icon with a title below, for the grid view."""
+
+        def __init__(self, resource: dict[str, object]) -> None:
+            super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.slug = str(resource["slug"])
+            self.set_size_request(112, -1)
+            self.set_border_width(6)
+            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
+
+            self.icon = ApplicationIcon(resource, 48, 28)
+            self.icon.set_halign(Gtk.Align.CENTER)
+            self.pack_start(self.icon, False, False, 0)
+
+            title = Gtk.Label(xalign=0.5, justify=Gtk.Justification.CENTER)
+            title.set_ellipsize(Pango.EllipsizeMode.END)
+            title.set_max_width_chars(14)
+            title.set_label(str(resource.get("title") or self.slug))
+            self.pack_start(title, False, False, 0)
+
     class ManagementWindow(Gtk.Window):
         def __init__(self) -> None:
             super().__init__(title="RemoteApps")
             self.set_default_size(640, 560)
             self.set_icon_name("applications-internet")
             self.view_mode = "list"
+            self.icons: dict[str, list[ApplicationIcon]] = {}
+            self.launches: dict[str, dict[str, object]] = {}
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1512,17 +1561,18 @@ def run_gui() -> None:
             self.listbox.set_activate_on_single_click(False)
             self.listbox.connect("row-activated", self.on_row_activated)
 
-            self.grid_model = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str)
-            self.grid_view = Gtk.IconView.new_with_model(self.grid_model)
-            self.grid_view.set_pixbuf_column(0)
-            self.grid_view.set_text_column(1)
-            self.grid_view.set_item_width(120)
-            self.grid_view.set_columns(-1)
-            self.grid_view.set_spacing(6)
-            self.grid_view.set_margin(8)
-            self.grid_view.set_selection_mode(Gtk.SelectionMode.SINGLE)
-            self.grid_view.set_activate_on_single_click(False)
-            self.grid_view.connect("item-activated", self.on_grid_activated)
+            self.gridbox = Gtk.FlowBox()
+            self.gridbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.gridbox.set_activate_on_single_click(False)
+            self.gridbox.set_homogeneous(True)
+            self.gridbox.set_valign(Gtk.Align.START)
+            self.gridbox.set_column_spacing(6)
+            self.gridbox.set_row_spacing(6)
+            self.gridbox.set_margin_start(8)
+            self.gridbox.set_margin_end(8)
+            self.gridbox.set_margin_top(8)
+            self.gridbox.set_margin_bottom(8)
+            self.gridbox.connect("child-activated", self.on_grid_activated)
 
             self.flowbox = Gtk.FlowBox()
             self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1541,7 +1591,7 @@ def run_gui() -> None:
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
             for widget, name in (
                 (self.listbox, "list"),
-                (self.grid_view, "grid"),
+                (self.gridbox, "grid"),
                 (self.flowbox, "columns"),
             ):
                 self.stack.add_named(widget, name)
@@ -1600,9 +1650,11 @@ def run_gui() -> None:
         def reload(self) -> None:
             for child in self.listbox.get_children():
                 self.listbox.remove(child)
-            self.grid_model.clear()
+            for child in self.gridbox.get_children():
+                self.gridbox.remove(child)
             for child in self.flowbox.get_children():
                 self.flowbox.remove(child)
+            self.icons.clear()
 
             manifest, _ = parse_manifest()
             resources = [
@@ -1615,15 +1667,20 @@ def run_gui() -> None:
             )
 
             for resource in resources:
-                self.listbox.add(ApplicationRow(resource))
-                self.grid_model.append(
-                    [
-                        icon_pixbuf(resource, 48),
-                        str(resource.get("title") or resource["slug"]),
-                        str(resource["slug"]),
-                    ]
-                )
-                self.flowbox.add(ApplicationCard(resource))
+                row = ApplicationRow(resource)
+                cell = ApplicationCell(resource)
+                card = ApplicationCard(resource)
+                self.listbox.add(row)
+                self.gridbox.add(cell)
+                self.flowbox.add(card)
+                self.icons[str(resource["slug"])] = [
+                    row.icon,
+                    cell.icon,
+                    card.icon,
+                ]
+
+            for slug in self.launches:
+                self.set_busy(slug, True)
 
             count = len(resources)
             self.count_label.set_text(
@@ -1640,7 +1697,7 @@ def run_gui() -> None:
                 self.listbox.add(row)
 
             self.listbox.show_all()
-            self.grid_view.show_all()
+            self.gridbox.show_all()
             self.flowbox.show_all()
             self.info_bar.hide()
 
@@ -1658,31 +1715,87 @@ def run_gui() -> None:
             self.view_mode = mode
             self.stack.set_visible_child_name(mode)
 
+        def set_busy(self, slug: str, busy: bool) -> None:
+            for icon in self.icons.get(slug, []):
+                icon.set_busy(busy)
+
         def launch_slug(self, slug: str) -> None:
+            # A second activation while the same application is starting would
+            # open a second session; ignore it.
+            if slug in self.launches:
+                return
+            self.launches[slug] = {"process": None, "done": False}
+            self.set_busy(slug, True)
+            threading.Thread(
+                target=self.launch_worker, args=(slug,), daemon=True
+            ).start()
+
+        def launch_worker(self, slug: str) -> None:
             try:
-                launch(slug)
+                process = launch(slug)
             except AppError as exc:
-                self.show_error(str(exc))
+                GLib.idle_add(self.launch_failed, slug, str(exc))
+            else:
+                GLib.idle_add(self.launch_started, slug, process)
+
+        def launch_started(self, slug: str, process) -> bool:
+            state = self.launches.get(slug)
+            if state is None or state["done"]:
+                return False
+            state["process"] = process
+            GLib.timeout_add(250, self.launch_poll, slug)
+            # The spinner is only an indication: FreeRDP does not report when
+            # the session is established, so it is removed after ten seconds.
+            GLib.timeout_add(10000, self.launch_expired, slug)
+            return False
+
+        def launch_poll(self, slug: str) -> bool:
+            state = self.launches.get(slug)
+            if state is None or state["done"]:
+                return False
+            process = state["process"]
+            code = process.poll() if process is not None else None
+            if code is None:
+                return True
+            self.launch_finished(slug)
+            if code != 0:
+                self.show_error(
+                    f"Connection failed: xfreerdp exited with code {code}."
+                )
+            return False
+
+        def launch_expired(self, slug: str) -> bool:
+            state = self.launches.get(slug)
+            if state is None or state["done"]:
+                return False
+            self.launch_finished(slug)
+            return False
+
+        def launch_failed(self, slug: str, message: str) -> bool:
+            self.launch_finished(slug)
+            self.show_error(message)
+            return False
+
+        def launch_finished(self, slug: str) -> None:
+            state = self.launches.pop(slug, None)
+            if state is not None:
+                state["done"] = True
+            self.set_busy(slug, False)
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
             self.launch_slug(row.slug)
 
-        def on_grid_activated(self, _view, path) -> None:
-            tree_iter = self.grid_model.get_iter(path)
-            self.launch_slug(str(self.grid_model.get_value(tree_iter, 2)))
+        def on_grid_activated(self, _box, child) -> None:
+            cell = child.get_child()
+            slug = getattr(cell, "slug", None)
+            if slug:
+                self.launch_slug(str(slug))
 
         def on_flowbox_activated(self, _box, child) -> None:
             card = child.get_child()
             slug = getattr(card, "slug", None)
             if slug:
                 self.launch_slug(str(slug))
-
-        def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
-            try:
-                launch(row.slug)
-            except AppError as exc:
-                self.show_error(str(exc))
-                return
 
         def on_refresh(self, _button) -> None:
             self.refresh_button.set_sensitive(False)
@@ -1712,7 +1825,9 @@ def run_gui() -> None:
         def show_error(self, message: str) -> None:
             self.info_label.set_text(message)
             self.info_bar.set_message_type(Gtk.MessageType.ERROR)
+            self.info_bar.set_no_show_all(False)
             self.info_bar.show_all()
+            self.info_bar.set_no_show_all(True)
 
         def on_account(self, _button) -> None:
             config = load_config()
@@ -1912,6 +2027,7 @@ def run_gui() -> None:
             self.status_label.set_text("Configuration saved. Refreshing…")
             self.on_refresh(None)
 
+    install_css()
     window = ManagementWindow()
     window.connect("destroy", Gtk.main_quit)
     window.show_all()

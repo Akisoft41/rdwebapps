@@ -155,8 +155,9 @@ not from the `.rdp` defaults. Details: [`notes/launch.md`](notes/launch.md).
 `rdwebapps gui` opens a GTK3 window listing the applications from the
 manifest, with a refresh button, a configuration dialog, the time of the last
 refresh and an error bar. The list can be shown as rows, as an icon grid or as
-wrapping cards; double-clicking an entry launches the application. The window
-remembers its size, position and view. GTK is imported only for this
+wrapping cards; double-clicking an entry launches the application, with a
+spinner over its icon while the session starts. The window remembers its size,
+position and view. GTK is imported only for this
 command, so the core stays usable without PyGObject. Details:
 [`notes/gui.md`](notes/gui.md).
 

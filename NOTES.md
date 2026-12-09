@@ -536,3 +536,46 @@ The install script also writes `~/.local/share/applications/rdwebapps.desktop`
 so the management window has a menu entry, "RemoteApps manager" under
 Accessories, instead of requiring a terminal. `desktop-file-validate` accepts
 it; `--uninstall` removes it.
+
+## 2026-12-09 — Launch indication
+
+Double-clicking an application now shows a spinner over its icon while the
+session starts.
+
+### What changed
+
+- `launch()` returns the `Popen` of the client; the command line ignores it.
+- The window runs `launch()` in a worker thread (the keyring read blocks) and
+  polls the process every 250 ms. A non-zero exit within ten seconds removes
+  the spinner and shows "Connection failed: xfreerdp exited with code N". The
+  spinner is removed after ten seconds otherwise.
+- The grid view moved from `Gtk.IconView` to a `Gtk.FlowBox` of large cells,
+  because an icon view cannot carry a widget over a single cell. All three
+  views now share the same `ApplicationIcon` overlay.
+- A second activation of the same application is ignored while its spinner is
+  up.
+
+### Why ten seconds
+
+FreeRDP does not report the successful connection. The only "Successfully
+connected" message in the library belongs to the HTTP proxy, and the client
+exits when the session closes, not when it connects. The exit code is the only
+usable signal, and fast failures (refused connection, bad credentials) appear
+well within ten seconds; slower network failures fall outside the window. The
+spinner is an indication, not a state.
+
+### Fixed on the way
+
+`Gtk.Widget.show_all()` does not show a widget whose `no-show-all` is set, so
+the error bar had never appeared since it was introduced; the spinner overlay
+had the same problem. Both clear `no-show-all` around `show_all()`.
+
+### Verification
+
+- 57 unit tests pass.
+- With a fake client on the real display: 24 rows, 24 grid cells, 24 cards;
+  spinner visible on the three icons of the clicked application; a second
+  activation spawns nothing; exit code 1 removes the spinner and shows the
+  message (info bar visible); the ten-second timer removes the spinner when
+  the client keeps running. A screenshot confirms the spinner over the grid
+  icon.

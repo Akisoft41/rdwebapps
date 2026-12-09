@@ -686,6 +686,11 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("/app:") for line in written))
         self.assertTrue(self.spawned["stdin"].closed)
 
+    def test_launch_returns_the_client_process(self):
+        process = rdwebapps.launch("calculator")
+        self.assertIsNotNone(process)
+        self.assertIs(process.stdin, self.spawned["stdin"])
+
     def test_launch_unknown_application(self):
         with self.assertRaises(rdwebapps.AppError) as raised:
             rdwebapps.cmd_launch(argparse.Namespace(slug="missing"))
