@@ -595,3 +595,23 @@ had the same problem. Both clear `no-show-all` around `show_all()`.
 Verified on the real display: 24 children in each flow box, no selected child
 at start, the `app-tile` class present, forced `PRELIGHT` showing the tint on a
 grid cell and a card, and a second activation ignored while the first is busy.
+
+### Follow-up — selection and a real hover
+
+The first attempt removed selection and relied on `:hover`, without testing a
+real pointer: only a forced `PRELIGHT` state was checked, which proves the CSS
+but not that GTK ever sets the state. With a warped pointer nothing happened.
+`GtkListBox` maintains prelight itself (`gtk_list_box_update_prelight`);
+`GtkFlowBox` has no such code, so a flow box child never gets `:hover`.
+
+Selection is restored (`SelectionMode.SINGLE`, so tiles can be selected), and
+the window now tracks the child under the pointer on `motion`, `enter` and
+`leave` and sets or clears `PRELIGHT`, like the list box does. The `app-tile`
+CSS rule is unchanged.
+
+Verified with the real pointer (Xlib `warp_pointer`, moving between cells,
+leaving the window, and in the columns view): the tile under the pointer gets
+`PRELIGHT`, the previous one loses it, leaving clears it, and a selected child
+is reported by `get_selected_children`. Note for future scripts:
+`Gdk.Window.get_origin()` returns a three-value struct whose last two values
+are the x and y, not a plain pair.

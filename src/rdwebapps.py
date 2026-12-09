@@ -1509,6 +1509,7 @@ def run_gui() -> None:
             self.view_mode = "list"
             self.icons: dict[str, list[ApplicationIcon]] = {}
             self.launches: dict[str, dict[str, object]] = {}
+            self.hovered: dict[Gtk.FlowBox, object] = {}
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1565,7 +1566,7 @@ def run_gui() -> None:
             self.listbox.connect("row-activated", self.on_row_activated)
 
             self.gridbox = Gtk.FlowBox()
-            self.gridbox.set_selection_mode(Gtk.SelectionMode.NONE)
+            self.gridbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.gridbox.set_activate_on_single_click(False)
             self.gridbox.set_homogeneous(True)
             self.gridbox.set_valign(Gtk.Align.START)
@@ -1578,7 +1579,7 @@ def run_gui() -> None:
             self.gridbox.connect("child-activated", self.on_grid_activated)
 
             self.flowbox = Gtk.FlowBox()
-            self.flowbox.set_selection_mode(Gtk.SelectionMode.NONE)
+            self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.flowbox.set_activate_on_single_click(False)
             self.flowbox.set_homogeneous(False)
             self.flowbox.set_valign(Gtk.Align.START)
@@ -1589,6 +1590,19 @@ def run_gui() -> None:
             self.flowbox.set_margin_top(8)
             self.flowbox.set_margin_bottom(8)
             self.flowbox.connect("child-activated", self.on_flowbox_activated)
+
+            # GtkFlowBox never sets PRELIGHT on its children, so the :hover
+            # style would never match; track the child under the pointer the
+            # same way GtkListBox does.
+            for box in (self.gridbox, self.flowbox):
+                box.add_events(
+                    Gdk.EventMask.POINTER_MOTION_MASK
+                    | Gdk.EventMask.ENTER_NOTIFY_MASK
+                    | Gdk.EventMask.LEAVE_NOTIFY_MASK
+                )
+                box.connect("motion-notify-event", self.on_tile_motion)
+                box.connect("enter-notify-event", self.on_tile_motion)
+                box.connect("leave-notify-event", self.on_tile_leave)
 
             self.stack = Gtk.Stack()
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -1658,6 +1672,7 @@ def run_gui() -> None:
             for child in self.flowbox.get_children():
                 self.flowbox.remove(child)
             self.icons.clear()
+            self.hovered.clear()
 
             manifest, _ = parse_manifest()
             resources = [
@@ -1725,6 +1740,34 @@ def run_gui() -> None:
         def set_busy(self, slug: str, busy: bool) -> None:
             for icon in self.icons.get(slug, []):
                 icon.set_busy(busy)
+
+        def child_at(self, box: Gtk.FlowBox, x: float, y: float):
+            for child in box.get_children():
+                alloc = child.get_allocation()
+                if (
+                    alloc.x <= x < alloc.x + alloc.width
+                    and alloc.y <= y < alloc.y + alloc.height
+                ):
+                    return child
+            return None
+
+        def update_hover(self, box: Gtk.FlowBox, child) -> None:
+            if self.hovered.get(box) is child:
+                return
+            previous = self.hovered.get(box)
+            if previous is not None:
+                previous.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+            self.hovered[box] = child
+            if child is not None:
+                child.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+
+        def on_tile_motion(self, box: Gtk.FlowBox, event) -> bool:
+            self.update_hover(box, self.child_at(box, event.x, event.y))
+            return False
+
+        def on_tile_leave(self, box: Gtk.FlowBox, _event) -> bool:
+            self.update_hover(box, None)
+            return False
 
         def launch_slug(self, slug: str) -> None:
             # Only one session may start at a time: a second activation while a

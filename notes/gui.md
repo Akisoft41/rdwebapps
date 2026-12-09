@@ -17,11 +17,16 @@
     fixed width (210 px) with ellipsized titles, packed left to right and
     wrapped into as many columns as the width allows.
 
-Both flow boxes use `SelectionMode.NONE`: activation does not need a selection,
-and a single-selection box highlights its first child as soon as the window
-takes focus. The grid cells and the cards carry the `app-tile` style class, so
-hovering one shows the same light background as a list row
-(`alpha(@theme_fg_color, 0.05)`, which follows the theme).
+Both flow boxes use `SelectionMode.SINGLE`, so a tile can be selected; the
+first child is selected as soon as the window takes focus, as with any
+single-selection flow box.
+
+GTK never sets `PRELIGHT` on the children of a flow box — `GtkListBox` does it
+itself, a flow box does not — so a `:hover` rule alone does nothing. The
+window tracks the child under the pointer on `motion`, `enter` and `leave`,
+sets `PRELIGHT` on it and clears it on the previous one. The `app-tile` class
+then paints `alpha(@theme_fg_color, 0.05)` on hover, the same tint as a list
+row, which follows the theme.
 - **Status line**: the manifest's `refreshed` timestamp, in local time.
 
 `Double-click` or `Enter` launches the application through the same `launch()`
