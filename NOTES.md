@@ -579,3 +579,19 @@ had the same problem. Both clear `no-show-all` around `show_all()`.
   message (info bar visible); the ten-second timer removes the spinner when
   the client keeps running. A screenshot confirms the spinner over the grid
   icon.
+
+## 2026-12-09 — Hover, selection and one launch at a time
+
+- Grid cells and column cards now carry an `app-tile` style class with
+  `background-color: alpha(@theme_fg_color, 0.05)` on `:hover`, the same tint
+  as a list row. The theme does not define a hover for `flowboxchild`.
+- Both flow boxes use `SelectionMode.NONE`: a single-selection flow box
+  selects its first child as soon as the window takes focus, which highlighted
+  the first application. Activation is independent of selection (GTK emits
+  `child-activated` from the double-click handler, before any selection).
+- Only one session may start at a time: while a spinner is up, activating any
+  application is ignored, silently, to avoid two sessions started in parallel.
+
+Verified on the real display: 24 children in each flow box, no selected child
+at start, the `app-tile` class present, forced `PRELIGHT` showing the tint on a
+grid cell and a card, and a second activation ignored while the first is busy.

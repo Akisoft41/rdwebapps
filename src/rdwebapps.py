@@ -1344,6 +1344,9 @@ def run_gui() -> None:
             provider.load_from_data(
                 b".launch-overlay { background-color: rgba(0, 0, 0, 0.55);"
                 b" border-radius: 6px; }"
+                b".app-tile { border-radius: 4px;"
+                b" transition: background-color 150ms ease; }"
+                b".app-tile:hover { background-color: alpha(@theme_fg_color, 0.05); }"
             )
         except GLib.Error:
             return
@@ -1562,7 +1565,7 @@ def run_gui() -> None:
             self.listbox.connect("row-activated", self.on_row_activated)
 
             self.gridbox = Gtk.FlowBox()
-            self.gridbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.gridbox.set_selection_mode(Gtk.SelectionMode.NONE)
             self.gridbox.set_activate_on_single_click(False)
             self.gridbox.set_homogeneous(True)
             self.gridbox.set_valign(Gtk.Align.START)
@@ -1575,7 +1578,7 @@ def run_gui() -> None:
             self.gridbox.connect("child-activated", self.on_grid_activated)
 
             self.flowbox = Gtk.FlowBox()
-            self.flowbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
+            self.flowbox.set_selection_mode(Gtk.SelectionMode.NONE)
             self.flowbox.set_activate_on_single_click(False)
             self.flowbox.set_homogeneous(False)
             self.flowbox.set_valign(Gtk.Align.START)
@@ -1673,6 +1676,10 @@ def run_gui() -> None:
                 self.listbox.add(row)
                 self.gridbox.add(cell)
                 self.flowbox.add(card)
+                for widget in (cell, card):
+                    parent = widget.get_parent()
+                    if parent is not None:
+                        parent.get_style_context().add_class("app-tile")
                 self.icons[str(resource["slug"])] = [
                     row.icon,
                     cell.icon,
@@ -1720,9 +1727,9 @@ def run_gui() -> None:
                 icon.set_busy(busy)
 
         def launch_slug(self, slug: str) -> None:
-            # A second activation while the same application is starting would
-            # open a second session; ignore it.
-            if slug in self.launches:
+            # Only one session may start at a time: a second activation while a
+            # spinner is up is ignored, silently, to avoid racing sessions.
+            if self.launches:
                 return
             self.launches[slug] = {"process": None, "done": False}
             self.set_busy(slug, True)

@@ -16,6 +16,12 @@
   - **Columns**: `Gtk.FlowBox` of compact cards (icon 24 px, title, slug) of
     fixed width (210 px) with ellipsized titles, packed left to right and
     wrapped into as many columns as the width allows.
+
+Both flow boxes use `SelectionMode.NONE`: activation does not need a selection,
+and a single-selection box highlights its first child as soon as the window
+takes focus. The grid cells and the cards carry the `app-tile` style class, so
+hovering one shows the same light background as a list row
+(`alpha(@theme_fg_color, 0.05)`, which follows the theme).
 - **Status line**: the manifest's `refreshed` timestamp, in local time.
 
 `Double-click` or `Enter` launches the application through the same `launch()`
@@ -38,9 +44,9 @@ light icons. It is only an indication:
 - the client exits when the session closes, not when it connects, so the
   spinner never follows the session lifetime.
 
-A second activation of the same application is ignored while its spinner is
-up, which prevents two sessions from a double-click; other applications stay
-usable.
+Only one session starts at a time. While a spinner is up, activating any
+application does nothing and shows no message: this prevents two sessions from
+a double-click or a second click on another application.
 
 The window does not try to show which applications are open. Each launch
 starts its own FreeRDP connection, but the server may group several RemoteApps
