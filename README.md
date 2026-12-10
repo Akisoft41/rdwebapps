@@ -162,8 +162,9 @@ manifest, with a refresh button, a configuration dialog, the time of the last
 refresh and an error bar. The list can be shown as rows, as an icon grid or as
 wrapping cards; double-clicking an entry launches the application, with a
 spinner over its icon while the session starts. The window remembers its size,
-position and view. GTK is imported only for this
-command, so the core stays usable without PyGObject. Details:
+position and view. The title shows the feed host. Right-clicking an entry
+opens a technical details dialog. GTK is imported only for this command, so
+the core stays usable without PyGObject. Details:
 [`notes/gui.md`](notes/gui.md).
 
 ## Decisions

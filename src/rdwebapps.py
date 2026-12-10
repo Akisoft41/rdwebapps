@@ -1504,6 +1504,54 @@ def cmd_launch(args: argparse.Namespace) -> None:
     launch(args.slug)
 
 
+def display_path(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def application_details(resource: dict[str, object]) -> list[tuple[str, str]]:
+    """Label/value pairs shown for one application."""
+    rows: list[tuple[str, str]] = [
+        ("Title", str(resource.get("title") or "")),
+        ("Slug", str(resource.get("slug") or "")),
+        ("Resource ID", str(resource.get("id") or "")),
+        ("Type", str(resource.get("type") or "")),
+    ]
+    for label, base, key in (
+        ("RDP file", DATA_DIR, "rdp_file"),
+        ("Icon", DATA_DIR, "icon_file"),
+        ("Launcher", APPLICATIONS_DIR, "desktop_file"),
+    ):
+        value = resource.get(key)
+        if value:
+            rows.append((label, display_path(base / str(value))))
+
+    rdp_file = resource.get("rdp_file")
+    if rdp_file:
+        try:
+            values = parse_rdp(
+                (DATA_DIR / str(rdp_file)).read_text(encoding="utf-8-sig")
+            )
+        except OSError:
+            values = {}
+        address = values.get("full address") or values.get("alternate full address")
+        port = values.get("server port", "").strip()
+        if address and port and ":" not in address:
+            address = f"{address}:{port}"
+        for label, value in (
+            ("Full address", address),
+            ("Gateway", values.get("gatewayhostname")),
+            ("Program", values.get("remoteapplicationprogram")
+             or values.get("alternate shell")),
+            ("Load balance", values.get("loadbalanceinfo")),
+        ):
+            if value:
+                rows.append((label, str(value).strip()))
+    return rows
+
+
 def run_gui() -> None:
     """GTK3 management window; imported lazily to keep the core headless."""
     try:
@@ -1613,7 +1661,6 @@ def run_gui() -> None:
         def __init__(self, resource: dict[str, object]) -> None:
             super().__init__()
             self.slug = str(resource["slug"])
-            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             box.set_border_width(8)
@@ -1647,7 +1694,6 @@ def run_gui() -> None:
             self.set_size_request(210, -1)
             self.set_valign(Gtk.Align.START)
             self.set_border_width(6)
-            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
             self.icon = ApplicationIcon(resource, 24, 16)
             self.pack_start(self.icon, False, False, 0)
@@ -1676,7 +1722,6 @@ def run_gui() -> None:
             self.slug = str(resource["slug"])
             self.set_size_request(112, -1)
             self.set_border_width(6)
-            self.set_tooltip_text(f"{resource.get('title')} ({self.slug})")
 
             self.icon = ApplicationIcon(resource, 48, 28)
             self.icon.set_halign(Gtk.Align.CENTER)
@@ -1698,6 +1743,8 @@ def run_gui() -> None:
             self.launches: dict[str, dict[str, object]] = {}
             self.hovered: dict[Gtk.FlowBox, object] = {}
             self.titles: dict[str, str] = {}
+            self.resources: dict[str, dict[str, object]] = {}
+            self.menu = None
             self.default_status = "Never refreshed"
             self.destroyed = False
             self.refreshing = False
@@ -1755,6 +1802,7 @@ def run_gui() -> None:
             self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.listbox.set_activate_on_single_click(False)
             self.listbox.connect("row-activated", self.on_row_activated)
+            self.listbox.connect("button-press-event", self.on_list_button)
 
             self.gridbox = Gtk.FlowBox()
             self.gridbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
@@ -1794,6 +1842,7 @@ def run_gui() -> None:
                 box.connect("motion-notify-event", self.on_tile_motion)
                 box.connect("enter-notify-event", self.on_tile_motion)
                 box.connect("leave-notify-event", self.on_tile_leave)
+                box.connect("button-press-event", self.on_tiles_button)
 
             self.stack = Gtk.Stack()
             self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -1866,8 +1915,12 @@ def run_gui() -> None:
             self.icons.clear()
             self.hovered.clear()
             self.titles.clear()
+            self.resources.clear()
 
             manifest, _ = parse_manifest()
+            feed_url = manifest.get("feed_url")
+            host = urlsplit(feed_url).hostname if isinstance(feed_url, str) else None
+            self.set_title(f"RemoteApps - {host}" if host else "RemoteApps")
             resources = [
                 item
                 for item in manifest.get("resources", [])
@@ -1887,6 +1940,7 @@ def run_gui() -> None:
                 self.titles[str(resource["slug"])] = str(
                     resource.get("title") or resource["slug"]
                 )
+                self.resources[str(resource["slug"])] = resource
                 for widget in (cell, card):
                     parent = widget.get_parent()
                     if parent is not None:
@@ -2103,6 +2157,63 @@ def run_gui() -> None:
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
             self.launch_slug(row.slug)
+
+        def on_list_button(self, box: Gtk.ListBox, event) -> bool:
+            if event.button != 3:
+                return False
+            row = box.get_row_at_y(int(event.y))
+            slug = getattr(row, "slug", None)
+            if slug:
+                self.popup_details(str(slug), event)
+                return True
+            return False
+
+        def on_tiles_button(self, box: Gtk.FlowBox, event) -> bool:
+            if event.button != 3:
+                return False
+            child = self.child_at(box, event.x, event.y)
+            widget = child.get_child() if child is not None else None
+            slug = getattr(widget, "slug", None)
+            if slug:
+                self.popup_details(str(slug), event)
+                return True
+            return False
+
+        def popup_details(self, slug: str, event) -> None:
+            menu = Gtk.Menu()
+            item = Gtk.MenuItem(label="Details…")
+            item.connect("activate", lambda _item: self.show_details(slug))
+            menu.append(item)
+            menu.attach_to_widget(self)
+            menu.show_all()
+            menu.popup_at_pointer(event)
+            self.menu = menu
+
+        def show_details(self, slug: str) -> None:
+            resource = self.resources.get(slug)
+            if resource is None:
+                return
+            dialog = Gtk.Dialog(
+                title="Application details", transient_for=self, modal=True
+            )
+            dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+            dialog.set_default_size(680, -1)
+            grid = Gtk.Grid(row_spacing=6, column_spacing=12)
+            grid.set_border_width(12)
+            dialog.get_content_area().add(grid)
+            for row, (label, value) in enumerate(application_details(resource)):
+                name = Gtk.Label(xalign=0)
+                name.set_markup(f"<b>{GLib.markup_escape_text(label)}</b>")
+                name.set_valign(Gtk.Align.START)
+                text = Gtk.Label(xalign=0, label=value)
+                text.set_selectable(True)
+                text.set_line_wrap(True)
+                text.set_max_width_chars(60)
+                grid.attach(name, 0, row, 1, 1)
+                grid.attach(text, 1, row, 1, 1)
+            dialog.show_all()
+            dialog.run()
+            dialog.destroy()
 
         def on_grid_activated(self, _box, child) -> None:
             cell = child.get_child()

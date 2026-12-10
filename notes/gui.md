@@ -5,6 +5,9 @@
 
 ## Layout
 
+- **Title**: `RemoteApps - <feed host>` (for example `RemoteApps -
+  rds.vgasp.ch`), taken from the manifest's `feed_url`; plain `RemoteApps`
+  before the first refresh.
 - **Toolbar**: Refresh, Config…, a view selector, and the number of
   applications on the right.
 - **Error bar**: a `Gtk.InfoBar` hidden by default, used for refresh failures,
@@ -85,6 +88,18 @@ of the same account in one Windows session, so one connection can display
 windows of applications it did not launch, and closing it closes all of them.
 Window titles are not a reliable mapping. Closing the management window leaves
 the sessions alone.
+
+## Context menu
+
+Right-clicking an entry in any view opens a menu with **Details…**, a
+read-only dialog: title, slug, resource ID and type; the paths of the `.rdp`
+file, the icon and the launcher (with `~` for the home directory); and the
+main `.rdp` values — full address with port, gateway, program, load balance.
+The values are selectable, so they can be copied; nothing is started or
+changed from there.
+
+Rows, cells and cards have no tooltip: it repeated the title and the slug,
+already visible. The view selector keeps its own.
 
 ## Window state
 

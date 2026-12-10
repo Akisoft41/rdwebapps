@@ -371,6 +371,35 @@ class ResourceAddressTests(unittest.TestCase):
         self.assertEqual([], calls)
 
 
+class DetailsTests(unittest.TestCase):
+    def test_details_include_manifest_and_rdp_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "calc.rdp").write_text(RDP_TEXT, encoding="utf-8")
+            resource = {
+                "id": "rid",
+                "slug": "calc",
+                "title": "Calculator",
+                "type": "RemoteApp",
+                "rdp_file": "calc.rdp",
+                "icon_file": "icons/calc.png",
+                "desktop_file": "rdwebapps-calc.desktop",
+            }
+            with mock.patch.object(rdwebapps, "DATA_DIR", data):
+                rows = rdwebapps.application_details(resource)
+
+        values = dict(rows)
+        self.assertEqual("Calculator", values["Title"])
+        self.assertEqual("rid", values["Resource ID"])
+        self.assertEqual("RemoteApp", values["Type"])
+        self.assertEqual("broker.example.com:3389", values["Full address"])
+        self.assertEqual("rds.example.com", values["Gateway"])
+        self.assertIn("||calc", values["Program"])
+        self.assertIn("MS Terminal Services Plugin", values["Load balance"])
+        self.assertTrue(values["RDP file"].endswith("calc.rdp"))
+        self.assertTrue(values["Launcher"].endswith("rdwebapps-calc.desktop"))
+
+
 class FeedLoginTests(unittest.TestCase):
     def test_login_token_is_sent_back_as_cookie(self):
         calls = []

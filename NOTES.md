@@ -714,3 +714,19 @@ second launch is no longer blocked for half a minute. The retry delay stays at
 thirty seconds. A failing attempt exits at about twenty-two seconds, so its
 status briefly returns to the refresh time before the error or the retry
 appears.
+
+## 2026-12-10 — Window title, tooltips and context menu
+
+- The title is now `RemoteApps - <feed host>` (`RemoteApps - rds.vgasp.ch`),
+  taken from the manifest's `feed_url` at each reload; `RemoteApps` alone
+  before the first refresh.
+- The row and tile tooltips were removed: they repeated the title and the
+  slug, which are already displayed. The view selector tooltip stays.
+- Right-clicking an entry in the list, the grid or the columns opens a menu
+  with **Details…**. The dialog shows title, slug, resource ID, type, the
+  `.rdp`, icon and launcher paths (with `~`), and the main `.rdp` values: full
+  address with port, gateway, program, load balance. Values are selectable.
+
+Verified on the real display: title correct, row tooltip absent, the dialog
+listed the expected fields, and the menu opened on a grid cell and a column
+card as well as a list row. 65 unit tests pass (`application_details`).
