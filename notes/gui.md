@@ -50,12 +50,13 @@ indication:
 - a failure before FreeRDP starts (missing application, no password, no
   display) removes the spinner at once and shows the message in the error bar;
 - once the client runs, its exit code is the only signal. A failure before
-  the thirty-second deadline removes the spinner and either retries or shows
+  the fifteen-second deadline removes the spinner and either retries or shows
   "Connection failed: xfreerdp exited with code N";
-- after thirty seconds the spinner and the status are cleared, because
+- after fifteen seconds the spinner and the status are cleared, because
   FreeRDP reports neither the successful connection nor the opening of the
-  window. Successes were observed four to ten seconds after the start, and
-  connection failures exit within about twenty-two seconds;
+  window. Successes were observed four to ten seconds after the start, so the
+  deadline covers them; a failing attempt keeps running until about
+  twenty-two seconds, and its error or retry appears then;
 - the client exits when the session closes, not when it connects, so the
   spinner never follows the session lifetime.
 

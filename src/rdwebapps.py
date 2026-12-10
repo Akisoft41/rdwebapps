@@ -1517,6 +1517,11 @@ def run_gui() -> None:
     if not os.environ.get("DISPLAY"):
         fail("no X display available; gui needs a graphical session")
 
+    # How long the spinner and the status line stay for one attempt, and how
+    # long the window waits before retrying a failed connection.
+    LAUNCH_INDICATION_MS = 15_000
+    LAUNCH_RETRY_DELAY_MS = 30_000
+
     def install_css() -> None:
         """Semi-transparent backing behind the launch spinner."""
         provider = Gtk.CssProvider()
@@ -2013,7 +2018,7 @@ def run_gui() -> None:
             # FreeRDP does not report when the session is established. Failures
             # exit within about 22 s, so after 30 s the attempt is considered
             # running and the indication is dropped.
-            GLib.timeout_add(30000, self.launch_expired, slug, attempt)
+            GLib.timeout_add(LAUNCH_INDICATION_MS, self.launch_expired, slug, attempt)
             return False
 
         def connection_failed(self, process) -> bool:
@@ -2047,7 +2052,7 @@ def run_gui() -> None:
                     self.set_status(
                         f"Server busy, retrying ({attempt}/3)…"
                     )
-                    GLib.timeout_add(30000, self.retry_launch, slug)
+                    GLib.timeout_add(LAUNCH_RETRY_DELAY_MS, self.retry_launch, slug)
                     return False
             if code != 0:
                 self.show_error(

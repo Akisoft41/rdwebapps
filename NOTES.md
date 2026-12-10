@@ -705,3 +705,12 @@ Verified with a fake client: connection failure → "Server busy, retrying
 (1/3)…" with the spinner off and no error; retry → "Connecting… (attempt
 2/4)"; thirty-second deadline → status back to the refresh time; credential
 failure → error bar at once, no retry. 64 unit tests pass.
+
+### Follow-up — indication cap
+
+The indication now lasts fifteen seconds instead of thirty. Successes were
+measured four to ten seconds after the start, so fifteen covers them, and a
+second launch is no longer blocked for half a minute. The retry delay stays at
+thirty seconds. A failing attempt exits at about twenty-two seconds, so its
+status briefly returns to the refresh time before the error or the retry
+appears.
