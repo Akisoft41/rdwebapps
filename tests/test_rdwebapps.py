@@ -395,6 +395,7 @@ class DetailsTests(unittest.TestCase):
         self.assertEqual("broker.example.com:3389", values["Full address"])
         self.assertEqual("rds.example.com", values["Gateway"])
         self.assertIn("||calc", values["Program"])
+        self.assertEqual("/u finance.mdb", values["Command line"])
         self.assertIn("MS Terminal Services Plugin", values["Load balance"])
         self.assertTrue(values["RDP file"].endswith("calc.rdp"))
         self.assertTrue(values["Launcher"].endswith("rdwebapps-calc.desktop"))

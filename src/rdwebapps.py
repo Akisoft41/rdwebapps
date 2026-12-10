@@ -1545,6 +1545,7 @@ def application_details(resource: dict[str, object]) -> list[tuple[str, str]]:
             ("Gateway", values.get("gatewayhostname")),
             ("Program", values.get("remoteapplicationprogram")
              or values.get("alternate shell")),
+            ("Command line", values.get("remoteapplicationcmdline")),
             ("Load balance", values.get("loadbalanceinfo")),
         ):
             if value:

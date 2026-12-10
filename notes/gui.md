@@ -94,7 +94,10 @@ the sessions alone.
 Right-clicking an entry in any view opens a menu with **Details…**, a
 read-only dialog: title, slug, resource ID and type; the paths of the `.rdp`
 file, the icon and the launcher (with `~` for the home directory); and the
-main `.rdp` values — full address with port, gateway, program, load balance.
+main `.rdp` values — full address with port, gateway, program, command line,
+load balance. `Command line` is the argument string the server publishes for
+the RemoteApp (`RemoteApplicationCmdLine`, for example `/u Vg64_Crf.mdb`); it
+is omitted when the file has none.
 The values are selectable, so they can be copied; nothing is started or
 changed from there.
 

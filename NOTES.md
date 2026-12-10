@@ -730,3 +730,13 @@ appears.
 Verified on the real display: title correct, row tooltip absent, the dialog
 listed the expected fields, and the menu opened on a grid cell and a column
 card as well as a list row. 65 unit tests pass (`application_details`).
+
+### Follow-up — command-line arguments
+
+The details dialog now also shows `Command line`, the RemoteApp argument
+string published by the server (`remoteapplicationcmdline`, for example
+`/u Vg64_Crf.mdb`), right after `Program`. It is shown as published and
+omitted when the `.rdp` has none (an empty value, as for `cmd`).
+
+Verified against the live manifest: `commandes-aux-fournisseurs` reports
+`/u Vg64_Crf.mdb` and `cmd` reports nothing.
