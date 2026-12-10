@@ -43,18 +43,36 @@ used by the command line, in every view. Failures appear in the error bar.
 
 While a session starts, a spinner turns over the icon of the clicked
 application, on a semi-transparent rounded background so it stays readable on
-light icons. It is only an indication:
+light icons, and the status line says "Connecting to <name>…". It is only an
+indication:
 
 - `launch()` runs in a worker thread, because reading the keyring blocks;
 - a failure before FreeRDP starts (missing application, no password, no
   display) removes the spinner at once and shows the message in the error bar;
-- once the client runs, its exit code is the only signal. A non-zero exit
-  within the ten-second window removes the spinner and shows "Connection
-  failed: xfreerdp exited with code N";
-- after ten seconds the spinner is removed regardless, because FreeRDP reports
-  neither the successful connection nor the opening of the window;
+- once the client runs, its exit code is the only signal. A failure before
+  the thirty-second deadline removes the spinner and either retries or shows
+  "Connection failed: xfreerdp exited with code N";
+- after thirty seconds the spinner and the status are cleared, because
+  FreeRDP reports neither the successful connection nor the opening of the
+  window. Successes were observed four to ten seconds after the start, and
+  connection failures exit within about twenty-two seconds;
 - the client exits when the session closes, not when it connects, so the
   spinner never follows the session lifetime.
+
+## Retries
+
+When a session ends, the server logs the Windows session off, and the gateway
+refuses new connections for one to three minutes (`ConnectLayer
+rds.vgasp.ch:443` times out). The client cannot prevent that logoff: the
+session is tied to the application.
+
+A failed attempt is therefore retried, but only when it is a connection
+failure: the output of that attempt, read from `launch.log` between the offset
+recorded at start and the end, must contain `Failed to connect`. A rejected
+password never matches and is reported at once, to avoid tripping an account
+lockout. Three retries follow, thirty seconds apart; the status line shows
+"Server busy, retrying (n/3)…" and then "Connecting to <name>… (attempt n/4)".
+After the fourth failure the error bar shows the exit code and the log path.
 
 Only one session starts at a time. While a spinner is up, activating any
 application does nothing and shows no message: this prevents two sessions from

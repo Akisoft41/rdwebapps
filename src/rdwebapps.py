@@ -1120,7 +1120,10 @@ def run_rdp_client(
 ) -> subprocess.Popen[str]:
     log = open_launch_log()
     started = time.monotonic()
+    offset = None
     if log is not None:
+        log.seek(0, os.SEEK_END)
+        offset = log.tell()
         log.write(f"{log_stamp()} launch {slug}: start\n")
         log.flush()
 
@@ -1138,6 +1141,11 @@ def run_rdp_client(
             log.write(f"{log_stamp()} launch {slug}: cannot start {binary}: {exc}\n")
             log.close()
         fail(f"cannot start {binary}: {exc}")
+
+    # Where this attempt begins in the log, so its output can be inspected
+    # without being confused with another launch.
+    process.log_path = str(DATA_DIR / LAUNCH_LOG_NAME) if log is not None else None
+    process.log_offset = offset
 
     if process.stdin:
         process.stdin.write("\n".join(args) + "\n")
@@ -1684,6 +1692,10 @@ def run_gui() -> None:
             self.icons: dict[str, list[ApplicationIcon]] = {}
             self.launches: dict[str, dict[str, object]] = {}
             self.hovered: dict[Gtk.FlowBox, object] = {}
+            self.titles: dict[str, str] = {}
+            self.default_status = "Never refreshed"
+            self.destroyed = False
+            self.refreshing = False
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
             self.add(outer)
@@ -1836,6 +1848,7 @@ def run_gui() -> None:
             return False
 
         def on_destroy(self, _window) -> None:
+            self.destroyed = True
             save_window_state(self, self._geometry, self.view_mode)
 
         def reload(self) -> None:
@@ -1847,6 +1860,7 @@ def run_gui() -> None:
                 self.flowbox.remove(child)
             self.icons.clear()
             self.hovered.clear()
+            self.titles.clear()
 
             manifest, _ = parse_manifest()
             resources = [
@@ -1865,6 +1879,9 @@ def run_gui() -> None:
                 self.listbox.add(row)
                 self.gridbox.add(cell)
                 self.flowbox.add(card)
+                self.titles[str(resource["slug"])] = str(
+                    resource.get("title") or resource["slug"]
+                )
                 for widget in (cell, card):
                     parent = widget.get_parent()
                     if parent is not None:
@@ -1882,7 +1899,8 @@ def run_gui() -> None:
             self.count_label.set_text(
                 f"{count} {'application' if count == 1 else 'applications'}"
             )
-            self.status_label.set_text(refresh_time_text(manifest.get("refreshed")))
+            self.default_status = refresh_time_text(manifest.get("refreshed"))
+            self.status_label.set_text(self.default_status)
 
             if not resources:
                 row = Gtk.ListBoxRow(selectable=False, activatable=False)
@@ -1953,65 +1971,130 @@ def run_gui() -> None:
             # spinner is up is ignored, silently, to avoid racing sessions.
             if self.launches:
                 return
-            self.launches[slug] = {"process": None, "done": False}
+            self.launches[slug] = {
+                "process": None,
+                "attempt": 1,
+                "done": False,
+            }
             self.set_busy(slug, True)
+            self.set_status(f"Connecting to {self.titles.get(slug, slug)}…")
+            self.start_attempt(slug)
+
+        def set_status(self, text: str) -> None:
+            self.status_label.set_text(text)
+
+        def start_attempt(self, slug: str) -> None:
+            state = self.launches.get(slug)
+            if self.destroyed or state is None or state["done"]:
+                return
             threading.Thread(
-                target=self.launch_worker, args=(slug,), daemon=True
+                target=self.launch_worker,
+                args=(slug, int(state["attempt"])),
+                daemon=True,
             ).start()
 
-        def launch_worker(self, slug: str) -> None:
+        def launch_worker(self, slug: str, attempt: int) -> None:
             try:
                 process = launch(slug)
             except AppError as exc:
                 append_launch_log(f"launch {slug}: failed: {exc}")
-                GLib.idle_add(self.launch_failed, slug, str(exc))
+                GLib.idle_add(self.launch_failed, slug, attempt, str(exc))
             else:
-                GLib.idle_add(self.launch_started, slug, process)
+                GLib.idle_add(self.launch_started, slug, attempt, process)
 
-        def launch_started(self, slug: str, process) -> bool:
+        def launch_started(self, slug: str, attempt: int, process) -> bool:
             state = self.launches.get(slug)
-            if state is None or state["done"]:
+            if self.destroyed or state is None or state["done"]:
+                return False
+            if state["attempt"] != attempt:
                 return False
             state["process"] = process
-            GLib.timeout_add(250, self.launch_poll, slug)
-            # The spinner is only an indication: FreeRDP does not report when
-            # the session is established, so it is removed after ten seconds.
-            GLib.timeout_add(10000, self.launch_expired, slug)
+            GLib.timeout_add(250, self.launch_poll, slug, attempt)
+            # FreeRDP does not report when the session is established. Failures
+            # exit within about 22 s, so after 30 s the attempt is considered
+            # running and the indication is dropped.
+            GLib.timeout_add(30000, self.launch_expired, slug, attempt)
             return False
 
-        def launch_poll(self, slug: str) -> bool:
+        def connection_failed(self, process) -> bool:
+            """Whether the client output of this attempt says it could not connect."""
+            offset = getattr(process, "log_offset", None)
+            path = getattr(process, "log_path", None)
+            if offset is None or path is None:
+                return False
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    handle.seek(offset)
+                    return "Failed to connect" in handle.read()
+            except OSError:
+                return False
+
+        def launch_poll(self, slug: str, attempt: int) -> bool:
             state = self.launches.get(slug)
-            if state is None or state["done"]:
+            if self.destroyed or state is None or state["done"]:
+                return False
+            if state["attempt"] != attempt:
                 return False
             process = state["process"]
             code = process.poll() if process is not None else None
             if code is None:
                 return True
-            self.launch_finished(slug)
+            self.set_busy(slug, False)
+            if code != 0 and self.connection_failed(process):
+                if attempt < 4:
+                    state["attempt"] = attempt + 1
+                    state["process"] = None
+                    self.set_status(
+                        f"Server busy, retrying ({attempt}/3)…"
+                    )
+                    GLib.timeout_add(30000, self.retry_launch, slug)
+                    return False
             if code != 0:
                 self.show_error(
                     f"Connection failed: xfreerdp exited with code {code}. "
                     f"Details in {DATA_DIR / LAUNCH_LOG_NAME}."
                 )
+            self.finish_launch(slug)
             return False
 
-        def launch_expired(self, slug: str) -> bool:
+        def retry_launch(self, slug: str) -> bool:
             state = self.launches.get(slug)
-            if state is None or state["done"]:
+            if self.destroyed or state is None or state["done"]:
                 return False
-            self.launch_finished(slug)
+            self.set_busy(slug, True)
+            self.set_status(
+                f"Connecting to {self.titles.get(slug, slug)}… "
+                f"(attempt {state['attempt']}/4)"
+            )
+            self.start_attempt(slug)
             return False
 
-        def launch_failed(self, slug: str, message: str) -> bool:
-            self.launch_finished(slug)
+        def launch_expired(self, slug: str, attempt: int) -> bool:
+            state = self.launches.get(slug)
+            if self.destroyed or state is None or state["done"]:
+                return False
+            if state["attempt"] != attempt:
+                return False
+            self.finish_launch(slug)
+            return False
+
+        def launch_failed(self, slug: str, attempt: int, message: str) -> bool:
+            state = self.launches.get(slug)
+            if self.destroyed or state is None or state["done"]:
+                return False
+            if state["attempt"] != attempt:
+                return False
+            self.finish_launch(slug)
             self.show_error(message)
             return False
 
-        def launch_finished(self, slug: str) -> None:
+        def finish_launch(self, slug: str) -> None:
             state = self.launches.pop(slug, None)
             if state is not None:
                 state["done"] = True
             self.set_busy(slug, False)
+            if not self.refreshing:
+                self.set_status(self.default_status)
 
         def on_row_activated(self, _listbox, row: ApplicationRow) -> None:
             self.launch_slug(row.slug)
@@ -2029,6 +2112,7 @@ def run_gui() -> None:
                 self.launch_slug(str(slug))
 
         def on_refresh(self, _button) -> None:
+            self.refreshing = True
             self.refresh_button.set_sensitive(False)
             self.status_label.set_text("Refreshing…")
             self.info_bar.hide()
@@ -2043,11 +2127,13 @@ def run_gui() -> None:
                 GLib.idle_add(self.refresh_done, result)
 
         def refresh_done(self, _result: RefreshResult) -> bool:
+            self.refreshing = False
             self.refresh_button.set_sensitive(True)
             self.reload()
             return False
 
         def refresh_failed(self, message: str) -> bool:
+            self.refreshing = False
             self.refresh_button.set_sensitive(True)
             self.status_label.set_text("Refresh failed")
             self.show_error(message)

@@ -684,3 +684,24 @@ kept as published.
 
 Verified: a real `launch cmd` opened the RemoteApp window
 (`C:\Windows\System32\cmd.exe`) with no failed attempt before it.
+
+## 2026-12-10 — Status line, longer indication, retries
+
+The spinner was removed after ten seconds, but successes were measured four to
+ten seconds after the client started (one at exactly ten), so the indication
+could vanish just before the window appeared.
+
+- The status line now says "Connecting to <name>…" from the activation.
+- The spinner and the status last until the client exits, capped at thirty
+  seconds; a failure before that is reported (or retried), and after thirty
+  seconds the attempt is considered running and the indication is cleared.
+- A connection failure is retried three times, thirty seconds apart. Only
+  connection failures: the output of the attempt must contain
+  `Failed to connect`, which a rejected password does not produce.
+- `run_rdp_client` records the log offset of each attempt on the process, so
+  the window can inspect that attempt's output alone.
+
+Verified with a fake client: connection failure → "Server busy, retrying
+(1/3)…" with the spinner off and no error; retry → "Connecting… (attempt
+2/4)"; thirty-second deadline → status back to the refresh time; credential
+failure → error bar at once, no retry. 64 unit tests pass.

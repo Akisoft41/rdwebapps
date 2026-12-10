@@ -767,12 +767,14 @@ class LaunchTests(unittest.TestCase):
         self.assertIs(process.stdin, self.spawned["stdin"])
 
     def test_launch_writes_a_log(self):
-        rdwebapps.launch("calculator")
+        process = rdwebapps.launch("calculator")
         path = rdwebapps.DATA_DIR / rdwebapps.LAUNCH_LOG_NAME
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
         self.assertIn("launch calculator: requested", text)
         self.assertIn("launch calculator: start", text)
+        self.assertEqual(str(path), process.log_path)
+        self.assertIsInstance(process.log_offset, int)
 
     def test_launch_log_rotates(self):
         path = rdwebapps.DATA_DIR / rdwebapps.LAUNCH_LOG_NAME
