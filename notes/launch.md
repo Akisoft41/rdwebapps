@@ -21,7 +21,7 @@ Nothing is fetched from the network at launch time.
 | account from the configuration | `/u:DOMAIN\user` |
 | password from the keyring | `/p:<password>` |
 | `gatewayhostname` | `/gateway:g:<host>,u:<user>,d:<domain>,p:<password>,usage-method:<n>` |
-| `gatewayusagemethod` | `usage-method:<value>` (numeric, as published) |
+| `gatewayusagemethod` | `usage-method:<value>`; `2` (detect) becomes `1` (always use the gateway) |
 | `remoteapplicationprogram`, or `alternate shell` | `/app:program:<alias>` |
 | `remoteapplicationcmdline` | `cmd:<command>` inside `/app:` |
 | `remoteapplicationname` | `name:<display name>` inside `/app:` |
@@ -33,6 +33,14 @@ Nothing is fetched from the network at launch time.
 
 The gateway reuses the account credential; a deployment needing distinct
 gateway credentials is not supported yet (see `TODO.md`).
+
+`gatewayusagemethod:i:2` means "detect": FreeRDP first tries to reach the
+target locally. RD Web feeds name internal hosts (`VGRDSBRK803.VGASP.LOCAL`)
+that a client outside the domain cannot resolve; FreeRDP then falls back to a
+second connection to the gateway, which fails after its 15 s timeout. The
+fallback stays broken with a longer timeout. Since the gateway is the only
+usable path in that situation, `2` is sent as `1` (always use the gateway);
+`0` (direct) and `1` are passed through as published.
 
 ## Invocation
 

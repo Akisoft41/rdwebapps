@@ -668,3 +668,19 @@ logged because they carry the password.
 Verified with a real launch from the window: the log shows the request, the
 start, the client output, and the exit. Two test launches failed to reach the
 gateway; the log made the cause visible (see below).
+
+### Follow-up — gateway usage method
+
+The launch log showed the failure: FreeRDP reaches the gateway, receives the
+redirection to the internal target, then its fallback connection to
+`rds.vgasp.ch:443` times out after 15 s. The `.rdp` asks for
+`gatewayusagemethod:i:2` ("detect"), so FreeRDP tries the target locally first
+— impossible here, the internal names do not resolve.
+
+Compared on the same machine: `usage-method:2` with `/timeout:45000` still
+fails after 45 s; `usage-method:1` (always use the gateway) connects at once.
+`build_launch_args` now sends `1` when the `.rdp` says `2`; `0` and `1` are
+kept as published.
+
+Verified: a real `launch cmd` opened the RemoteApp window
+(`C:\Windows\System32\cmd.exe`) with no failed attempt before it.

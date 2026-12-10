@@ -1033,6 +1033,12 @@ def build_launch_args(
             parts.append(f"p:{gateway_option_value(password)}")
         method = values.get("gatewayusagemethod", "").strip()
         if method.isdigit():
+            # "Detect" (2) makes FreeRDP try the target locally first. The RD
+            # Web feed names internal hosts that a Linux client cannot resolve,
+            # and the fallback connection to the gateway then fails. The
+            # gateway is the only usable path, so always use it.
+            if method == "2":
+                method = "1"
             parts.append(f"usage-method:{method}")
         args.append("/gateway:" + ",".join(parts))
 

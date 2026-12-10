@@ -621,7 +621,7 @@ class LaunchArgumentTests(unittest.TestCase):
                 "/v:broker.example.com:3389",
                 "/u:EXAMPLE\\alice",
                 "/p:secret",
-                "/gateway:g:rds.example.com,u:alice,d:EXAMPLE,p:secret,usage-method:2",
+                "/gateway:g:rds.example.com,u:alice,d:EXAMPLE,p:secret,usage-method:1",
                 "/app:program:||calc (1),cmd:/u finance.mdb,name:Calculator",
                 "/load-balance-info:tsv://MS Terminal Services Plugin.1.Example",
                 "+clipboard",
@@ -657,6 +657,15 @@ class LaunchArgumentTests(unittest.TestCase):
         args = rdwebapps.build_launch_args(values, "", "alice", "secret")
         self.assertFalse(any(arg.startswith("/gateway:") for arg in args))
         self.assertIn("/app:program:||calc,name:Calculator", args)
+
+    def test_explicit_gateway_usage_is_kept(self):
+        for method in ("1", "0"):
+            values = rdwebapps.parse_rdp(
+                RDP_TEXT.replace("gatewayusagemethod:i:2", f"gatewayusagemethod:i:{method}")
+            )
+            args = rdwebapps.build_launch_args(values, "EXAMPLE", "alice", "secret")
+            gateway = [arg for arg in args if arg.startswith("/gateway:")][0]
+            self.assertIn(f"usage-method:{method}", gateway)
 
     def test_remoteapp_without_program_is_an_error(self):
         values = {"full address": "broker.example.com", "remoteapplicationmode": "1"}
