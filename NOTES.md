@@ -774,3 +774,19 @@ with the logoff line) ends without a message; an unexplained failure at 17 s
 shows the error bar; a retry due while another application starts is skipped
 and logged. The real launch log of the incident reproduces the failure this
 fix now catches. 72 unit tests pass (`exit_outcome`).
+
+## 2026-12-10 — Attempt counter and a green icon
+
+The status line mixed two scales: "retrying (1/3)…" counted retries, then
+"Connecting… (attempt 2/4)" counted attempts, for the same upcoming try. It
+now counts attempts out of four everywhere ("Server busy, retrying (attempt
+2/4)…"); the first attempt keeps no counter.
+
+The manager had the blue `applications-internet` icon. It now uses
+`assets/rdwebapps.svg`: a green rounded square (`#43a047`) with four white
+tiles. `install.sh` copies it to the user hicolor theme, the menu entry and
+the generated category (`.directory`) use `Icon=rdwebapps`, and the window
+falls back to `applications-internet` when the theme does not have it yet.
+
+Verified after running `install.sh`: the icon is in the theme and the window,
+the launcher and the category file point at it, and the tests pass.

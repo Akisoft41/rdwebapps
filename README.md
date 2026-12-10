@@ -38,6 +38,7 @@ first remote desktop connection still has to be confirmed.
 | `.rdp` files | `~/.local/share/rdwebapps/*.rdp` |
 | Manifest | `~/.local/share/rdwebapps/manifest.json` |
 | Icons | `~/.local/share/rdwebapps/icons/` |
+| Menu icon | `~/.local/share/icons/hicolor/scalable/apps/rdwebapps.svg` |
 | Launchers | `~/.local/share/applications/rdwebapps-*.desktop` |
 | Refresh | systemd user timer |
 

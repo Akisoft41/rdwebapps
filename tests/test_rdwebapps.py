@@ -602,6 +602,7 @@ class RefreshTests(unittest.TestCase):
         self.assertIn("<Category>RDWebApps</Category>", menu)
         directory = rdwebapps.DESKTOP_DIRECTORY_PATH.read_text(encoding="utf-8")
         self.assertIn("Name=RemoteApps", directory)
+        self.assertIn("Icon=rdwebapps", directory)
         desktop = (rdwebapps.APPLICATIONS_DIR / "rdwebapps-comptabilite.desktop").read_text(
             encoding="utf-8"
         )

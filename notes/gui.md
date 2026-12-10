@@ -75,10 +75,11 @@ failure: the output of that attempt, read from `launch.log` between the offset
 recorded at start and the end, must contain `Failed to connect`. This holds
 whatever the time of the exit, before or after the fifteen-second deadline. A
 rejected password never matches and is reported at once, to avoid tripping an
-account lockout. Three retries follow, thirty seconds apart; the status line
-shows "Server busy, retrying (n/3)…" and then "Connecting to <name>… (attempt
-n/4)". After the fourth failure the error bar shows the exit code and the log
-path.
+account lockout. Three retries follow, thirty seconds apart. The status line
+counts attempts out of four throughout: "Server busy, retrying (attempt
+n/4)…" while waiting for attempt n, then "Connecting to <name>… (attempt
+n/4)". The first attempt has no counter. After the fourth failure the error bar
+shows the exit code and the log path.
 
 The end of a session is not a failure. Exit code 0, or an output carrying
 `ERRINFO_LOGOFF_BY_USER` (the application was closed) or

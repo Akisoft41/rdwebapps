@@ -7,11 +7,16 @@
 1. Checks `python3`, `curl`, `secret-tool`, `xfreerdp3` and GTK3/PyGObject.
 2. Links `~/.local/bin/rdwebapps` to `src/rdwebapps.py`. A `git pull` updates
    the installed command; nothing is copied.
-3. Writes `~/.config/systemd/user/rdwebapps-refresh.service` and
+3. Installs `assets/rdwebapps.svg` as
+   `~/.local/share/icons/hicolor/scalable/apps/rdwebapps.svg`, and the menu
+   entry and the category point at `Icon=rdwebapps`. The icon is a green
+   rounded square with four white tiles, so it stands out among the blue
+   icons of the menu.
+4. Writes `~/.config/systemd/user/rdwebapps-refresh.service` and
    `.timer`.
-4. Writes `~/.local/share/applications/rdwebapps.desktop`, a **RemoteApps
+5. Writes `~/.local/share/applications/rdwebapps.desktop`, a **RemoteApps
    manager** entry in the Accessories category that runs `rdwebapps gui`.
-5. Reloads the user manager, enables the timer and refreshes the desktop
+6. Reloads the user manager, enables the timer and refreshes the desktop
    database.
 
 The units:
@@ -53,8 +58,8 @@ journalctl --user -u rdwebapps-refresh.service
 ```
 
 `install.sh --uninstall` disables the timer, removes the units, removes the
-menu entry, and removes the command link if it is a symlink. The configuration in
-`~/.config/rdwebapps` and the keyring entry are kept.
+menu entry and its icon, and removes the command link if it is a symlink. The
+configuration in `~/.config/rdwebapps` and the keyring entry are kept.
 
 ## Notes
 

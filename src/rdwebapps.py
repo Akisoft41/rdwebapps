@@ -363,7 +363,7 @@ def write_category_files(name: str) -> None:
         "[Desktop Entry]\n"
         "Type=Directory\n"
         f"Name={desktop_value(name)}\n"
-        "Icon=applications-internet\n"
+        "Icon=rdwebapps\n"
     )
     write_atomic(MENU_PATH, menu, 0o644)
     write_atomic(DESKTOP_DIRECTORY_PATH, directory, 0o644)
@@ -1771,7 +1771,12 @@ def run_gui() -> None:
         def __init__(self) -> None:
             super().__init__(title="RemoteApps")
             self.set_default_size(640, 560)
-            self.set_icon_name("applications-internet")
+            theme = Gtk.IconTheme.get_default()
+            self.set_icon_name(
+                "rdwebapps"
+                if theme.has_icon("rdwebapps")
+                else "applications-internet"
+            )
             self.view_mode = "list"
             self.icons: dict[str, list[ApplicationIcon]] = {}
             self.launches: dict[str, dict[str, object]] = {}
@@ -2153,7 +2158,7 @@ def run_gui() -> None:
                 # Waiting does not hold the launch slot: the user may start
                 # another application meanwhile.
                 state["expired"] = True
-                self.set_status(f"Server busy, retrying ({attempt}/3)…")
+                self.set_status(f"Server busy, retrying (attempt {attempt + 1}/4)…")
                 GLib.timeout_add(
                     LAUNCH_RETRY_DELAY_MS,
                     self.retry_launch,

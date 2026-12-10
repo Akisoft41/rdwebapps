@@ -8,10 +8,12 @@ SOURCE=$SOURCE_DIR/src/rdwebapps.py
 BIN_DIR=${XDG_BIN_HOME:-$HOME/.local/bin}
 UNIT_DIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 APPS_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+ICON_DIR=${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps
 TARGET=$BIN_DIR/$APP
 SERVICE=$UNIT_DIR/$APP-refresh.service
 TIMER=$UNIT_DIR/$APP-refresh.timer
 LAUNCHER=$APPS_DIR/$APP.desktop
+ICON=$ICON_DIR/$APP.svg
 
 usage() {
     cat <<EOF
@@ -19,6 +21,7 @@ Usage: $(basename "$0") [--uninstall]
 
 Without option, install:
   - the command in $BIN_DIR
+  - the menu entry and its icon
   - the systemd user service and timer in $UNIT_DIR
   - an enabled timer: 2 minutes after login, then daily at 08:00
 
@@ -32,6 +35,7 @@ uninstall() {
     rm -f "$SERVICE" "$TIMER"
     systemctl --user daemon-reload 2>/dev/null || true
     rm -f "$LAUNCHER"
+    rm -f "$ICON"
     if [ -L "$TARGET" ]; then
         rm -f "$TARGET"
     elif [ -e "$TARGET" ]; then
@@ -70,9 +74,10 @@ if [ -n "$missing" ]; then
     exit 1
 fi
 
-mkdir -p "$BIN_DIR" "$UNIT_DIR" "$APPS_DIR"
+mkdir -p "$BIN_DIR" "$UNIT_DIR" "$APPS_DIR" "$ICON_DIR"
 chmod +x "$SOURCE"
 ln -sfn "$SOURCE" "$TARGET"
+cp "$SOURCE_DIR/assets/$APP.svg" "$ICON"
 
 cat >"$LAUNCHER" <<EOF
 [Desktop Entry]
@@ -80,7 +85,7 @@ Type=Application
 Name=RemoteApps manager
 Comment=Manage RemoteApps from an RD Web feed
 Exec=$TARGET gui
-Icon=applications-internet
+Icon=$APP
 Terminal=false
 Categories=Utility;
 StartupNotify=true
@@ -127,6 +132,7 @@ echo "  command  $TARGET -> $SOURCE"
 echo "  service  $SERVICE"
 echo "  timer    $TIMER"
 echo "  menu     $LAUNCHER"
+echo "  icon     $ICON"
 
 if [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/$APP/config.json" ]; then
     echo
