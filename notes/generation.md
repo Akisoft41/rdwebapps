@@ -62,6 +62,7 @@ Icon=/home/alice/.local/share/rdwebapps/icons/accounting.png
 Terminal=false
 Categories=Network;
 StartupNotify=true
+StartupWMClass=rdwebapps-accounting
 X-RDWebApps-ResourceId=0f2c...
 ```
 
@@ -70,6 +71,10 @@ X-RDWebApps-ResourceId=0f2c...
 after installation, and a moved checkout is fixed by the next refresh.
 `Name`, `Comment` and `Exec` are escaped according to the Desktop Entry
 specification. The `Icon=` line is omitted when the feed has no usable icon.
+
+`StartupWMClass` matches the `/wm-class:` value passed to FreeRDP
+(`wm_class(slug)`), so the shell identifies the window as this launcher and
+uses its icon in the taskbar.
 
 All files are written atomically (temporary file, `fsync`, `os.replace`), so
 an interrupted refresh never leaves a truncated launcher.

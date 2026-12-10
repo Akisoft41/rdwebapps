@@ -563,6 +563,7 @@ class RefreshTests(unittest.TestCase):
         self.assertIn("Name=Comptabilit\u00e9", desktop)
         self.assertIn(f"Icon={rdwebapps.ICONS_DIR / 'comptabilite.png'}", desktop)
         self.assertIn(" launch comptabilite", desktop)
+        self.assertIn("StartupWMClass=rdwebapps-comptabilite", desktop)
         self.assertIn("X-RDWebApps-ResourceId=res-1", desktop)
 
     def test_refresh_keeps_slug_and_purges_missing_apps(self):
@@ -843,6 +844,7 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("/u:EXAMPLE\\alice", written)
         self.assertIn("/cert:tofu", written)
         self.assertTrue(any(line.startswith("/app:") for line in written))
+        self.assertIn("/wm-class:rdwebapps-calculator", written)
         self.assertTrue(self.spawned["stdin"].closed)
 
     def test_launch_returns_the_client_process(self):

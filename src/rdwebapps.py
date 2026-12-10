@@ -915,6 +915,11 @@ def desktop_quote(value: str) -> str:
     return f'"{escaped}"'
 
 
+def wm_class(slug: str) -> str:
+    """WM_CLASS shared by the launcher and the FreeRDP window of one app."""
+    return f"rdwebapps-{slug}"
+
+
 def desktop_entry(
     resource: dict[str, object], feed_host: str, categories: str
 ) -> str:
@@ -931,6 +936,7 @@ def desktop_entry(
         "Terminal=false\n"
         f"Categories={categories}\n"
         "StartupNotify=true\n"
+        f"StartupWMClass={wm_class(str(resource['slug']))}\n"
         f"X-RDWebApps-ResourceId={desktop_value(str(resource['id']))}\n"
     )
 
@@ -1497,6 +1503,10 @@ def launch(slug: str) -> subprocess.Popen[str]:
         password,
         redirections,
     )
+    # The window carries the launcher's class: the shell then associates it
+    # with the .desktop file and shows the launcher icon in the taskbar, not
+    # the icon the server sends over RAIL.
+    rdp_args.append(f"/wm-class:{wm_class(slug)}")
     return run_rdp_client(find_rdp_client(), rdp_args, slug)
 
 

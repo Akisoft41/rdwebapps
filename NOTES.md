@@ -790,3 +790,21 @@ falls back to `applications-internet` when the theme does not have it yet.
 
 Verified after running `install.sh`: the icon is in the theme and the window,
 the launcher and the category file point at it, and the tests pass.
+
+## 2026-12-10 — Taskbar icon of the application windows
+
+The taskbar icon of a RemoteApp window was the one the server sends over RAIL
+(the feed icon for most apps, the app's own icon for others), so it could
+differ from the launcher and show a generic logo or a black icon. On Windows
+the server provides the same icon, which is why the behaviour was identical.
+
+The window now carries `/wm-class:rdwebapps-<slug>`, and the generated launcher
+sets `StartupWMClass` to the same value (`wm_class()`). The shell associates
+the window with the launcher and uses the launcher icon in the taskbar.
+
+Verified on Cinnamon with a temporary launcher whose icon was a red square:
+after `/wm-class:rdwebapps-cmd`, the window (`WM_CLASS = "RAIL",
+"rdwebapps-cmd"`) appeared in the panel with the red launcher icon, not the
+VisualGest icon carried by the window. The taskbar and the menu now show the
+same icon. The icon content itself is unchanged: the feed publishes the same
+logo for 14 applications, and `cmd` publishes a black console.

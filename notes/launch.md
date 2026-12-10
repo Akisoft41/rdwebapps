@@ -30,6 +30,7 @@ Nothing is fetched from the network at launch time.
 | `redirections.printers` | `/printer` (all) or `/printer:<name>` (default/custom) |
 | `redirections.directory` | `/drive:shared,<path>` |
 | — | `/cert:tofu` |
+| — | `/wm-class:rdwebapps-<slug>` |
 
 The gateway reuses the account credential; a deployment needing distinct
 gateway credentials is not supported yet (see `TODO.md`).
@@ -48,6 +49,12 @@ usable path in that situation, `2` is sent as `1` (always use the gateway);
 written as one line. `/args-from` cannot be combined with any other argument,
 which is also what keeps the password out of the process list: it only exists
 in the pipe and in FreeRDP's memory.
+
+The window is given `/wm-class:rdwebapps-<slug>`, the same value as the
+launcher's `StartupWMClass`. The shell then associates the window with the
+launcher and shows the launcher icon in the taskbar, instead of the icon the
+server sends over RAIL (which is the same picture the feed publishes, or the
+server's own choice for apps without one).
 
 The child is started in a new session and is not waited for, so the launcher
 returns immediately and the RemoteApp window survives the command.

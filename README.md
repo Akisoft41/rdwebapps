@@ -5,7 +5,7 @@ Linux launchers for RemoteApps published through an RD Web feed.
 The tool subscribes to a feed, lists the published applications, writes a
 `.desktop` launcher and an icon for each one into the desktop menu, and
 refreshes them automatically. Every application opens in its own window
-through FreeRDP.
+through FreeRDP, with the launcher icon in the taskbar.
 
 **Status: feature complete for daily use.** `login`, `refresh`, `list`,
 `launch` and `gui` are implemented; the install script and the systemd timer
