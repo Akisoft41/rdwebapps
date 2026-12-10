@@ -401,6 +401,59 @@ class DetailsTests(unittest.TestCase):
         self.assertTrue(values["Launcher"].endswith("rdwebapps-calc.desktop"))
 
 
+class ExitOutcomeTests(unittest.TestCase):
+    """How a finished client is classified."""
+
+    def client(self, text, before="earlier attempt\n"):
+        tmp = tempfile.NamedTemporaryFile(
+            "w", suffix=".log", delete=False, encoding="utf-8"
+        )
+        tmp.write(before)
+        start = tmp.tell()
+        tmp.write(text)
+        tmp.close()
+        self.addCleanup(Path(tmp.name).unlink)
+        return types.SimpleNamespace(log_path=tmp.name, log_offset=start)
+
+    def test_success_is_a_closed_session(self):
+        process = self.client("")
+        self.assertEqual("closed", rdwebapps.exit_outcome(process, 0))
+
+    def test_logoff_is_a_closed_session(self):
+        process = self.client(
+            "[INFO] ERRINFO_LOGOFF_BY_USER (0x0000000C): user logged off\n"
+        )
+        self.assertEqual("closed", rdwebapps.exit_outcome(process, 12))
+
+    def test_administrative_disconnect_is_a_closed_session(self):
+        process = self.client(
+            "[INFO] ERRINFO_RPC_INITIATED_DISCONNECT (0x00000001)\n"
+        )
+        self.assertEqual("closed", rdwebapps.exit_outcome(process, 1))
+
+    def test_failed_connection_is_reported_as_such(self):
+        process = self.client(
+            "[ERROR] ConnectLayer rds.example.com:443 [15000ms] failed\n"
+            "[ERROR] nego_connect: Failed to connect\n"
+        )
+        self.assertEqual("connection", rdwebapps.exit_outcome(process, 141))
+
+    def test_only_this_attempt_is_read(self):
+        process = self.client(
+            "[INFO] ERRINFO_LOGOFF_BY_USER (0x0000000C)\n",
+            before="Failed to connect\n",
+        )
+        self.assertEqual("closed", rdwebapps.exit_outcome(process, 12))
+
+    def test_unexplained_failure(self):
+        process = self.client("[ERROR] something else broke\n")
+        self.assertEqual("failed", rdwebapps.exit_outcome(process, 1))
+
+    def test_missing_log_is_an_unexplained_failure(self):
+        process = types.SimpleNamespace(log_path="/nonexistent/x.log", log_offset=0)
+        self.assertEqual("failed", rdwebapps.exit_outcome(process, 1))
+
+
 class FeedLoginTests(unittest.TestCase):
     def test_login_token_is_sent_back_as_cookie(self):
         calls = []

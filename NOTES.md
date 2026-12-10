@@ -740,3 +740,37 @@ omitted when the `.rdp` has none (an empty value, as for `cmd`).
 
 Verified against the live manifest: `commandes-aux-fournisseurs` reports
 `/u Vg64_Crf.mdb` and `cmd` reports nothing.
+
+## 2026-12-10 — Late failures were never seen
+
+A real launch failed after 20.5 s (`getaddrinfo(rds.vgasp.ch)` returned "name
+not known"), and the window showed nothing: no error, no retry, and the
+application started only on a second click. The fifteen-second deadline called
+`finish_launch`, which removed the launch state, so `launch_poll` stopped on
+its next tick. Any failure after the deadline was silently lost — exactly the
+usual case, since connection failures exit at 15–22 s. The previous entry
+wrongly said the error appeared after the deadline.
+
+The deadline now only drops the indication and frees the launch slot; the
+process stays watched until it exits. A new click on the same application gets
+a serial number, so the pending callbacks of the replaced attempt are ignored.
+
+The exit is classified from the output of that attempt (`exit_outcome`):
+
+- code 0, `ERRINFO_LOGOFF_BY_USER`, `ERRINFO_RPC_INITIATED_DISCONNECT` — the
+  session ended normally (application closed, session dropped): nothing is
+  shown. The last two were observed as exit codes 12 and 1;
+- `Failed to connect` — the client never reached the server: retry, whatever
+  the exit time, or show the error after the fourth attempt;
+- anything else — show the error.
+
+A waiting retry no longer holds the launch slot. If another application is
+starting when it is due, the retry is skipped and logged; a click on the same
+application replaces it.
+
+Verified with a fake client: a connection failure at 17 s now shows "Server
+busy, retrying (1/3)…", the retry starts at 47 s, and a normal close (exit 12
+with the logoff line) ends without a message; an unexplained failure at 17 s
+shows the error bar; a retry due while another application starts is skipped
+and logged. The real launch log of the incident reproduces the failure this
+fix now catches. 72 unit tests pass (`exit_outcome`).

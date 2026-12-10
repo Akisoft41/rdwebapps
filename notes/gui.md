@@ -52,14 +52,14 @@ indication:
 - `launch()` runs in a worker thread, because reading the keyring blocks;
 - a failure before FreeRDP starts (missing application, no password, no
   display) removes the spinner at once and shows the message in the error bar;
-- once the client runs, its exit code is the only signal. A failure before
-  the fifteen-second deadline removes the spinner and either retries or shows
-  "Connection failed: xfreerdp exited with code N";
+- once the client runs, its exit code is the only signal;
 - after fifteen seconds the spinner and the status are cleared, because
   FreeRDP reports neither the successful connection nor the opening of the
   window. Successes were observed four to ten seconds after the start, so the
-  deadline covers them; a failing attempt keeps running until about
-  twenty-two seconds, and its error or retry appears then;
+  deadline covers them. The process stays watched: a failure that comes later
+  is still reported or retried;
+- the deadline frees the launch slot — another application can be started
+  after fifteen seconds, even if the first attempt is still running;
 - the client exits when the session closes, not when it connects, so the
   spinner never follows the session lifetime.
 
@@ -72,15 +72,27 @@ session is tied to the application.
 
 A failed attempt is therefore retried, but only when it is a connection
 failure: the output of that attempt, read from `launch.log` between the offset
-recorded at start and the end, must contain `Failed to connect`. A rejected
-password never matches and is reported at once, to avoid tripping an account
-lockout. Three retries follow, thirty seconds apart; the status line shows
-"Server busy, retrying (n/3)…" and then "Connecting to <name>… (attempt n/4)".
-After the fourth failure the error bar shows the exit code and the log path.
+recorded at start and the end, must contain `Failed to connect`. This holds
+whatever the time of the exit, before or after the fifteen-second deadline. A
+rejected password never matches and is reported at once, to avoid tripping an
+account lockout. Three retries follow, thirty seconds apart; the status line
+shows "Server busy, retrying (n/3)…" and then "Connecting to <name>… (attempt
+n/4)". After the fourth failure the error bar shows the exit code and the log
+path.
 
-Only one session starts at a time. While a spinner is up, activating any
-application does nothing and shows no message: this prevents two sessions from
-a double-click or a second click on another application.
+The end of a session is not a failure. Exit code 0, or an output carrying
+`ERRINFO_LOGOFF_BY_USER` (the application was closed) or
+`ERRINFO_RPC_INITIATED_DISCONNECT` (the server dropped the session), ends it
+silently. Any other non-zero exit is reported with the exit code.
+
+A waiting retry does not hold the launch slot: another application can be
+started meanwhile. Activating the same application again replaces the pending
+retry; if another application is starting when the retry is due, the retry is
+skipped and only written to the log.
+
+Only one attempt is indicated at a time. While an indication is up,
+activating any application does nothing and shows no message: this prevents
+two sessions from a double-click or a second click on another application.
 
 The window does not try to show which applications are open. Each launch
 starts its own FreeRDP connection, but the server may group several RemoteApps

@@ -1553,6 +1553,39 @@ def application_details(resource: dict[str, object]) -> list[tuple[str, str]]:
     return rows
 
 
+def read_attempt_output(process) -> str:
+    """The log segment written by one client attempt."""
+    offset = getattr(process, "log_offset", None)
+    path = getattr(process, "log_path", None)
+    if offset is None or path is None:
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            handle.seek(offset)
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def exit_outcome(process, code: int) -> str:
+    """Classify a finished client: "closed", "connection" or "failed".
+
+    "closed" is a session that ended normally — the application was closed or
+    the server logged the session off. "connection" is the client never
+    reached the server. Anything else is an unexplained failure.
+    """
+    if code == 0:
+        return "closed"
+    output = read_attempt_output(process)
+    if "Failed to connect" in output:
+        return "connection"
+    if "ERRINFO_LOGOFF_BY_USER" in output:
+        return "closed"
+    if "ERRINFO_RPC_INITIATED_DISCONNECT" in output:
+        return "closed"
+    return "failed"
+
+
 def run_gui() -> None:
     """GTK3 management window; imported lazily to keep the core headless."""
     try:
@@ -1742,6 +1775,7 @@ def run_gui() -> None:
             self.view_mode = "list"
             self.icons: dict[str, list[ApplicationIcon]] = {}
             self.launches: dict[str, dict[str, object]] = {}
+            self.launch_serial = 0
             self.hovered: dict[Gtk.FlowBox, object] = {}
             self.titles: dict[str, str] = {}
             self.resources: dict[str, dict[str, object]] = {}
@@ -2027,131 +2061,160 @@ def run_gui() -> None:
             return False
 
         def launch_slug(self, slug: str) -> None:
-            # Only one session may start at a time: a second activation while a
-            # spinner is up is ignored, silently, to avoid racing sessions.
-            if self.launches:
+            # Only one session may start at a time: a second activation while
+            # an attempt is still indicated is ignored, silently, to avoid
+            # racing sessions. An attempt whose indication expired no longer
+            # blocks a new one.
+            if any(not state["expired"] for state in self.launches.values()):
                 return
+            self.launch_serial += 1
+            serial = self.launch_serial
             self.launches[slug] = {
+                "serial": serial,
                 "process": None,
                 "attempt": 1,
+                "expired": False,
                 "done": False,
             }
             self.set_busy(slug, True)
             self.set_status(f"Connecting to {self.titles.get(slug, slug)}…")
-            self.start_attempt(slug)
+            self.start_attempt(slug, serial, 1)
 
         def set_status(self, text: str) -> None:
             self.status_label.set_text(text)
 
-        def start_attempt(self, slug: str) -> None:
+        def current_launch(self, slug: str, serial: int, attempt: int):
+            """The state of this exact attempt, or None if it was superseded."""
             state = self.launches.get(slug)
             if self.destroyed or state is None or state["done"]:
+                return None
+            if state["serial"] != serial or state["attempt"] != attempt:
+                return None
+            return state
+
+        def start_attempt(self, slug: str, serial: int, attempt: int) -> None:
+            if self.current_launch(slug, serial, attempt) is None:
                 return
             threading.Thread(
                 target=self.launch_worker,
-                args=(slug, int(state["attempt"])),
+                args=(slug, serial, attempt),
                 daemon=True,
             ).start()
 
-        def launch_worker(self, slug: str, attempt: int) -> None:
+        def launch_worker(self, slug: str, serial: int, attempt: int) -> None:
             try:
                 process = launch(slug)
             except AppError as exc:
                 append_launch_log(f"launch {slug}: failed: {exc}")
-                GLib.idle_add(self.launch_failed, slug, attempt, str(exc))
+                GLib.idle_add(
+                    self.launch_failed, slug, serial, attempt, str(exc)
+                )
             else:
-                GLib.idle_add(self.launch_started, slug, attempt, process)
+                GLib.idle_add(
+                    self.launch_started, slug, serial, attempt, process
+                )
 
-        def launch_started(self, slug: str, attempt: int, process) -> bool:
-            state = self.launches.get(slug)
-            if self.destroyed or state is None or state["done"]:
-                return False
-            if state["attempt"] != attempt:
+        def launch_started(
+            self, slug: str, serial: int, attempt: int, process
+        ) -> bool:
+            state = self.current_launch(slug, serial, attempt)
+            if state is None:
                 return False
             state["process"] = process
-            GLib.timeout_add(250, self.launch_poll, slug, attempt)
-            # FreeRDP does not report when the session is established. Failures
-            # exit within about 22 s, so after 30 s the attempt is considered
-            # running and the indication is dropped.
-            GLib.timeout_add(LAUNCH_INDICATION_MS, self.launch_expired, slug, attempt)
+            GLib.timeout_add(250, self.launch_poll, slug, serial, attempt)
+            # FreeRDP reports neither the successful connection nor the
+            # opening of the window, so the indication is dropped after the
+            # deadline. The process stays watched: a failure can come after it.
+            GLib.timeout_add(
+                LAUNCH_INDICATION_MS, self.launch_expired, slug, serial, attempt
+            )
             return False
 
-        def connection_failed(self, process) -> bool:
-            """Whether the client output of this attempt says it could not connect."""
-            offset = getattr(process, "log_offset", None)
-            path = getattr(process, "log_path", None)
-            if offset is None or path is None:
-                return False
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    handle.seek(offset)
-                    return "Failed to connect" in handle.read()
-            except OSError:
-                return False
+        def retry_allowed(self, slug: str) -> bool:
+            """A retry must not start while another session is starting."""
+            return not any(
+                other != slug and not state["expired"]
+                for other, state in self.launches.items()
+            )
 
-        def launch_poll(self, slug: str, attempt: int) -> bool:
-            state = self.launches.get(slug)
-            if self.destroyed or state is None or state["done"]:
-                return False
-            if state["attempt"] != attempt:
+        def launch_poll(self, slug: str, serial: int, attempt: int) -> bool:
+            state = self.current_launch(slug, serial, attempt)
+            if state is None:
                 return False
             process = state["process"]
             code = process.poll() if process is not None else None
             if code is None:
                 return True
             self.set_busy(slug, False)
-            if code != 0 and self.connection_failed(process):
-                if attempt < 4:
-                    state["attempt"] = attempt + 1
-                    state["process"] = None
-                    self.set_status(
-                        f"Server busy, retrying ({attempt}/3)…"
-                    )
-                    GLib.timeout_add(LAUNCH_RETRY_DELAY_MS, self.retry_launch, slug)
-                    return False
-            if code != 0:
+            outcome = exit_outcome(process, code)
+            if outcome == "connection" and attempt < 4 and self.retry_allowed(slug):
+                state["attempt"] = attempt + 1
+                state["process"] = None
+                # Waiting does not hold the launch slot: the user may start
+                # another application meanwhile.
+                state["expired"] = True
+                self.set_status(f"Server busy, retrying ({attempt}/3)…")
+                GLib.timeout_add(
+                    LAUNCH_RETRY_DELAY_MS,
+                    self.retry_launch,
+                    slug,
+                    serial,
+                    attempt + 1,
+                )
+                return False
+            if outcome != "closed":
                 self.show_error(
                     f"Connection failed: xfreerdp exited with code {code}. "
                     f"Details in {DATA_DIR / LAUNCH_LOG_NAME}."
                 )
-            self.finish_launch(slug)
+            self.finish_launch(slug, serial)
             return False
 
-        def retry_launch(self, slug: str) -> bool:
-            state = self.launches.get(slug)
-            if self.destroyed or state is None or state["done"]:
+        def retry_launch(self, slug: str, serial: int, attempt: int) -> bool:
+            state = self.current_launch(slug, serial, attempt)
+            if state is None:
                 return False
+            if not self.retry_allowed(slug):
+                append_launch_log(
+                    f"launch {slug}: retry skipped, another launch is starting"
+                )
+                self.finish_launch(slug, serial)
+                return False
+            state["expired"] = False
             self.set_busy(slug, True)
             self.set_status(
                 f"Connecting to {self.titles.get(slug, slug)}… "
-                f"(attempt {state['attempt']}/4)"
+                f"(attempt {attempt}/4)"
             )
-            self.start_attempt(slug)
+            self.start_attempt(slug, serial, attempt)
             return False
 
-        def launch_expired(self, slug: str, attempt: int) -> bool:
-            state = self.launches.get(slug)
-            if self.destroyed or state is None or state["done"]:
+        def launch_expired(self, slug: str, serial: int, attempt: int) -> bool:
+            state = self.current_launch(slug, serial, attempt)
+            if state is None:
                 return False
-            if state["attempt"] != attempt:
-                return False
-            self.finish_launch(slug)
+            state["expired"] = True
+            self.set_busy(slug, False)
+            if not self.refreshing:
+                self.set_status(self.default_status)
             return False
 
-        def launch_failed(self, slug: str, attempt: int, message: str) -> bool:
-            state = self.launches.get(slug)
-            if self.destroyed or state is None or state["done"]:
+        def launch_failed(
+            self, slug: str, serial: int, attempt: int, message: str
+        ) -> bool:
+            state = self.current_launch(slug, serial, attempt)
+            if state is None:
                 return False
-            if state["attempt"] != attempt:
-                return False
-            self.finish_launch(slug)
+            self.finish_launch(slug, serial)
             self.show_error(message)
             return False
 
-        def finish_launch(self, slug: str) -> None:
-            state = self.launches.pop(slug, None)
-            if state is not None:
-                state["done"] = True
+        def finish_launch(self, slug: str, serial: int) -> None:
+            state = self.launches.get(slug)
+            if state is None or state["serial"] != serial:
+                return
+            self.launches.pop(slug, None)
+            state["done"] = True
             self.set_busy(slug, False)
             if not self.refreshing:
                 self.set_status(self.default_status)
