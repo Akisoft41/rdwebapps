@@ -25,13 +25,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, TextIO
 from urllib.parse import urljoin, urlsplit
 
 APP_ID = "rdwebapps"
@@ -54,6 +55,9 @@ WINDOW_STATE_PATH = CONFIG_HOME / APP_ID / "window.json"
 CATEGORY_KEY = "RDWebApps"
 CATEGORY_NETWORK = "Network"
 CATEGORY_DEFAULT = "RemoteApps"
+
+LAUNCH_LOG_NAME = "launch.log"
+LAUNCH_LOG_MAX_BYTES = 1_000_000
 
 
 class AppError(Exception):
@@ -1067,15 +1071,66 @@ def find_rdp_client() -> str:
     fail("xfreerdp3 is not installed (package freerdp3-x11)")
 
 
-def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
+def log_stamp() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def open_launch_log() -> TextIO | None:
+    """Append handle for the launch log, or None when it cannot be opened."""
+    path = DATA_DIR / LAUNCH_LOG_NAME
+    try:
+        if path.stat().st_size > LAUNCH_LOG_MAX_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError:
+        return None
+    return os.fdopen(descriptor, "a", encoding="utf-8", errors="replace")
+
+
+def append_launch_log(message: str) -> None:
+    log = open_launch_log()
+    if log is None:
+        return
+    log.write(f"{log_stamp()} {message}\n")
+    log.close()
+
+
+def reap_rdp_client(
+    process: subprocess.Popen[str], slug: str, started: float, log: TextIO | None
+) -> None:
+    code = process.wait()
+    if log is None:
+        return
+    elapsed = time.monotonic() - started
+    log.write(f"{log_stamp()} launch {slug}: exit {code} after {elapsed:.1f}s\n")
+    log.close()
+
+
+def run_rdp_client(
+    binary: str, args: list[str], slug: str
+) -> subprocess.Popen[str]:
+    log = open_launch_log()
+    started = time.monotonic()
+    if log is not None:
+        log.write(f"{log_stamp()} launch {slug}: start\n")
+        log.flush()
+
     try:
         process = subprocess.Popen(
             [binary, "/args-from:stdin"],
             stdin=subprocess.PIPE,
             text=True,
             start_new_session=True,
+            stdout=log,
+            stderr=log,
         )
     except OSError as exc:
+        if log is not None:
+            log.write(f"{log_stamp()} launch {slug}: cannot start {binary}: {exc}\n")
+            log.close()
         fail(f"cannot start {binary}: {exc}")
 
     if process.stdin:
@@ -1083,7 +1138,11 @@ def run_rdp_client(binary: str, args: list[str]) -> subprocess.Popen[str]:
         process.stdin.close()
     # Reap the child when it exits, otherwise it stays a zombie while the GUI
     # process is alive.
-    threading.Thread(target=process.wait, daemon=True).start()
+    threading.Thread(
+        target=reap_rdp_client,
+        args=(process, slug, started, log),
+        daemon=True,
+    ).start()
     return process
 
 
@@ -1384,6 +1443,7 @@ def cmd_list(_args: argparse.Namespace) -> None:
 
 
 def launch(slug: str) -> subprocess.Popen[str]:
+    append_launch_log(f"launch {slug}: requested")
     manifest, _ = parse_manifest()
     resources = {
         str(item["slug"]): item
@@ -1423,7 +1483,7 @@ def launch(slug: str) -> subprocess.Popen[str]:
         password,
         redirections,
     )
-    return run_rdp_client(find_rdp_client(), rdp_args)
+    return run_rdp_client(find_rdp_client(), rdp_args, slug)
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
@@ -1897,6 +1957,7 @@ def run_gui() -> None:
             try:
                 process = launch(slug)
             except AppError as exc:
+                append_launch_log(f"launch {slug}: failed: {exc}")
                 GLib.idle_add(self.launch_failed, slug, str(exc))
             else:
                 GLib.idle_add(self.launch_started, slug, process)
@@ -1923,7 +1984,8 @@ def run_gui() -> None:
             self.launch_finished(slug)
             if code != 0:
                 self.show_error(
-                    f"Connection failed: xfreerdp exited with code {code}."
+                    f"Connection failed: xfreerdp exited with code {code}. "
+                    f"Details in {DATA_DIR / LAUNCH_LOG_NAME}."
                 )
             return False
 

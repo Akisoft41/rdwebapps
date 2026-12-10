@@ -652,3 +652,19 @@ was enough to fail it.
 Measured: 25 applications in 12.7 s, against 1 min 57 s for the same command
 earlier today and 2 min 31 s for the previous run. The refresh also picked up
 the new "Explorateur de fichiers" application published in the feed.
+
+## 2026-12-10 — Launch log
+
+A launch that failed left no trace: the window starts `xfreerdp3` without
+capturing its output, and when it is started from the menu there is no
+terminal to receive it. `~/.xsession-errors` contained no `xfreerdp` line.
+
+`launch.log` now records, for each launch: a `requested` line, a `start` line
+with the slug, the client's stdout and stderr, and an `exit <code> after <n>s`
+line. A failure before spawning is logged as `failed: <reason>`. The file is
+mode `0600` and rotates to `launch.log.1` past 1 MB. The arguments are not
+logged because they carry the password.
+
+Verified with a real launch from the window: the log shows the request, the
+start, the client output, and the exit. Two test launches failed to reach the
+gateway; the log made the cause visible (see below).

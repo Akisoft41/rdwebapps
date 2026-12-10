@@ -757,6 +757,26 @@ class LaunchTests(unittest.TestCase):
         self.assertIsNotNone(process)
         self.assertIs(process.stdin, self.spawned["stdin"])
 
+    def test_launch_writes_a_log(self):
+        rdwebapps.launch("calculator")
+        path = rdwebapps.DATA_DIR / rdwebapps.LAUNCH_LOG_NAME
+        self.assertTrue(path.is_file())
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("launch calculator: requested", text)
+        self.assertIn("launch calculator: start", text)
+
+    def test_launch_log_rotates(self):
+        path = rdwebapps.DATA_DIR / rdwebapps.LAUNCH_LOG_NAME
+        path.write_text(
+            "x" * (rdwebapps.LAUNCH_LOG_MAX_BYTES + 1), encoding="utf-8"
+        )
+        log = rdwebapps.open_launch_log()
+        self.assertIsNotNone(log)
+        log.write("hello\n")
+        log.close()
+        self.assertTrue(path.with_name(path.name + ".1").is_file())
+        self.assertEqual("hello\n", path.read_text(encoding="utf-8"))
+
     def test_launch_unknown_application(self):
         with self.assertRaises(rdwebapps.AppError) as raised:
             rdwebapps.cmd_launch(argparse.Namespace(slug="missing"))

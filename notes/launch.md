@@ -57,6 +57,18 @@ with an explicit message instead of a FreeRDP failure.
 - `/app:` values cannot contain commas; gateway values escape `,`, `"` and
   `\` with a backslash.
 
+## Launch log
+
+Every launch appends to `~/.local/share/rdwebapps/launch.log` (mode `0600`,
+rotated to `launch.log.1` past 1 MB): a `requested` line when `launch()` is
+called, a `start` line before `xfreerdp3`, the client's own stdout and stderr,
+and an `exit <code> after <n>s` line when it ends. A failure raised before the
+client starts is logged as `failed: <reason>`.
+
+The arguments are never logged, since they carry the password. The log is the
+only place where a launch failure leaves a trace: when the management window
+is started from the menu, the client's output has no terminal to go to.
+
 ## Redirections
 
 Clipboard, printers and the shared directory come from the `redirections`

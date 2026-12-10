@@ -151,7 +151,9 @@ Details: [`notes/generation.md`](notes/generation.md).
 so the password lives only in the pipe and in FreeRDP's memory. It needs a
 graphical session and refuses to start when `DISPLAY` is unset. Clipboard,
 printers and a shared directory come from the `redirections` configuration,
-not from the `.rdp` defaults. Details: [`notes/launch.md`](notes/launch.md).
+not from the `.rdp` defaults. Every launch is logged to
+`~/.local/share/rdwebapps/launch.log`, with the client's output and exit code.
+Details: [`notes/launch.md`](notes/launch.md).
 
 ### Management window
 
