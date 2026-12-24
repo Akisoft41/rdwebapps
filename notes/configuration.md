@@ -176,8 +176,28 @@ Response handling, verified on the live page for the error path:
   same messages; an unknown code is reported with its code;
 - a redirect to another host is refused; a same-origin redirect without an
   error is fetched once with GET and checked the same way;
+- `tr5` and the `ComplexityFailed` code also cover password history and
+  minimum password age: a password changed fewer than the domain's minimum
+  age ago (often one day) cannot be changed again until then;
 - any other status or an unrecognized page is an error, and the keyring is
   left untouched.
+
+## Password change log
+
+Each attempt appends a sanitized line to
+`~/.local/share/rdwebapps/password.log` (mode 0600, rotated to `.1` above
+1 MB):
+
+- account, page address, new password metadata: length, number of lowercase,
+  uppercase, digits and symbols and number of classes, plus whether the new
+  password equals the current one — never a character or hash;
+- HTTP status, `Location` header, response body length;
+- visible page rows and their warning text, or the `Error=` code;
+- result (`succeeded` markers, failure reasons) and keyring update.
+
+The POST body and headers, cookies and any password value are never written.
+The log is written before and after each network step, so a failed attempt
+leaves its full context there even when the GUI only shows the error message.
 
 Only after success is the new password stored in the single keyring entry
 and read back; a keyring that does not return it is reported.

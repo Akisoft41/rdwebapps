@@ -74,6 +74,7 @@ CATEGORY_DEFAULT = "RemoteApps"
 
 LAUNCH_LOG_NAME = "launch.log"
 LAUNCH_LOG_MAX_BYTES = 1_000_000
+PASSWORD_LOG_NAME = "password.log"
 
 
 class AppError(Exception):
@@ -243,6 +244,47 @@ def generate_password(
     return "".join(characters)
 
 
+def password_profile(password: str) -> str:
+    """Describe a password without revealing any character."""
+    lowercase = sum(1 for char in password if char in PASSWORD_LOWERCASE)
+    uppercase = sum(1 for char in password if char in PASSWORD_UPPERCASE)
+    digits = sum(1 for char in password if char in PASSWORD_DIGITS)
+    symbols = len(password) - lowercase - uppercase - digits
+    classes = sum(1 for count in (lowercase, uppercase, digits, symbols) if count)
+    return (
+        f"length={len(password)} classes={classes} "
+        f"lowercase={lowercase} uppercase={uppercase} "
+        f"digits={digits} symbols={symbols}"
+    )
+
+
+def open_log(name: str) -> TextIO | None:
+    """Append handle for a data log, or None when it cannot be opened."""
+    path = DATA_DIR / name
+    try:
+        if path.stat().st_size > LAUNCH_LOG_MAX_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    except OSError:
+        return None
+    return os.fdopen(descriptor, "a", encoding="utf-8", errors="replace")
+
+
+def append_password_log(message: str) -> None:
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+    log = open_log(PASSWORD_LOG_NAME)
+    if log is None:
+        return
+    log.write(f"{log_stamp()} {message}\n")
+    log.close()
+
+
 def password_page_url(feed_url: str) -> str:
     """Password change page of the RD Web portal the feed belongs to."""
     parts = urlsplit(normalize_feed_url(feed_url))
@@ -286,7 +328,10 @@ _PASSWORD_ROW_MESSAGES = {
     "tr2": "the new password is empty",
     "tr3": "the new passwords do not match",
     "tr4": "the server does not allow this account to change its password",
-    "tr5": "the new password does not meet the domain requirements",
+    "tr5": (
+        "the new password does not meet the domain requirements "
+        "(length, complexity, history or minimum password age)"
+    ),
     "trErrorIncorrectCredentials": (
         "the server refused the account name or the current password"
     ),
@@ -296,7 +341,10 @@ _PASSWORD_QUERY_ERRORS = {
     "FailedLogon": (
         "the server refused the account name or the current password"
     ),
-    "ComplexityFailed": "the new password does not meet the domain requirements",
+    "ComplexityFailed": (
+        "the new password does not meet the domain requirements "
+        "(length, complexity, history or minimum password age)"
+    ),
     "FailedBlankPassword": "the new password is empty",
     "FailedPasswordMatch": "the new passwords do not match",
     "FailedGeneric": "the server refused the password change",
@@ -317,12 +365,38 @@ def visible_password_rows(html: str) -> set[str]:
     return rows
 
 
+def visible_password_row_details(html: str, rows: set[str]) -> str:
+    """Visible row identifiers with their warning text, when present."""
+    details = []
+    for ident in sorted(rows):
+        if not ident.startswith("tr"):
+            continue
+        match = re.search(
+            rf'<tr[^>]*\bid="{re.escape(ident)}"[^>]*>.*?'
+            r'<span[^>]*class="[^"]*wrng[^"]*"[^>]*>(.*?)</span>',
+            html,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if match:
+            text = " ".join(re.sub(r"<[^>]+>", " ", match.group(1)).split())
+            details.append(f'{ident}="{text[:200]}"')
+        else:
+            details.append(ident)
+    return ", ".join(details) or "none"
+
+
 def interpret_password_page(status: int, body: bytes) -> None:
     """Accept the success marker, otherwise report the page's error."""
     if status != 200:
+        append_password_log(f"password page answered HTTP {status}")
         fail(f"the password page answered HTTP {status}")
-    rows = visible_password_rows(decode_text(body))
+    html = decode_text(body)
+    rows = visible_password_rows(html)
+    append_password_log(
+        f"password page rows: {visible_password_row_details(html, rows)}"
+    )
     if "tr1" in rows:
+        append_password_log("password change succeeded (visible success row)")
         return
     for ident, message in _PASSWORD_ROW_MESSAGES.items():
         if ident in rows:
@@ -346,6 +420,10 @@ def change_password_on_server(
     if not new_password:
         fail("the new password is empty")
     page_url = password_page_url(feed_url)
+    append_password_log(
+        f"change for {account} at {page_url}: new {password_profile(new_password)}, "
+        f"same as current: {'yes' if new_password == current_password else 'no'}"
+    )
     body = urllib.parse.urlencode(
         {
             "DomainUserName": account,
@@ -361,9 +439,15 @@ def change_password_on_server(
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )
     status, location, response_body = http_request(request)
+    append_password_log(
+        f"POST answered {status}"
+        + (f" location={location}" if location else "")
+        + f" body_length={len(response_body)}"
+    )
 
     if status in {301, 302, 303, 307, 308}:
         if not location:
+            append_password_log("password change failed: redirect without target")
             fail("the password page redirected without a target")
         target = urllib.parse.urljoin(page_url, location)
         parts = urlsplit(target)
@@ -372,19 +456,28 @@ def change_password_on_server(
             parts.scheme.lower() != "https"
             or parts.netloc.lower() != origin.netloc.lower()
         ):
+            append_password_log("password change failed: redirect to another host")
             fail("the password page redirected to another host; password unchanged")
         errors = urllib.parse.parse_qs(parts.query).get("Error")
         if errors:
             code = errors[0]
             if code == "PasswordSuccess":
+                append_password_log("password change succeeded (Error=PasswordSuccess)")
                 return
+            append_password_log(f"password change failed: Error={code}")
             if code in _PASSWORD_QUERY_ERRORS:
                 fail(_PASSWORD_QUERY_ERRORS[code])
             fail(f"the server refused the password change ({code})")
         status, location, response_body = http_request(
             urllib.request.Request(target, method="GET")
         )
+        append_password_log(
+            f"GET answered {status}"
+            + (f" location={location}" if location else "")
+            + f" body_length={len(response_body)}"
+        )
         if status in {301, 302, 303, 307, 308}:
+            append_password_log("password change failed: second redirect")
             fail("the password page redirected again; the password was not changed")
 
     interpret_password_page(status, response_body)
@@ -413,7 +506,9 @@ def change_account_password(new_password: str) -> str:
     )
     store_password(new_password, account)
     if lookup_password(account, feed_url) != new_password:
+        append_password_log("password change failed: keyring read-back mismatch")
         fail("the keyring did not return the stored password")
+    append_password_log(f"keyring updated for {account}")
     return account
 
 

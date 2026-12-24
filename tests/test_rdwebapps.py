@@ -1173,7 +1173,10 @@ class PasswordPageTests(unittest.TestCase):
 def password_page(*visible_rows):
     rows = ['<tr id="tr1" style="display:none">ok</tr>']
     for ident in visible_rows:
-        rows.append(f'<tr id="{ident}" style="display:">message</tr>')
+        rows.append(
+            f'<tr id="{ident}" style="display:">'
+            f'<span class="wrng">message {ident}</span></tr>'
+        )
     return ("<html><table>" + "".join(rows) + "</table></html>").encode("utf-8")
 
 
@@ -1244,6 +1247,20 @@ class HttpRequestTests(unittest.TestCase):
 
 
 class ChangePasswordOnServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(
+            rdwebapps, "DATA_DIR", Path(self.tempdir.name)
+        )
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tempdir.cleanup()
+
+    def log_text(self):
+        return (Path(self.tempdir.name) / "password.log").read_text(encoding="utf-8")
+
     def call(self, *responses, current="old-secret", new="new-secret"):
         with mock.patch.object(
             rdwebapps, "http_request", side_effect=list(responses)
@@ -1331,6 +1348,36 @@ class ChangePasswordOnServerTests(unittest.TestCase):
             self.call((500, "", b""))
         self.assertIn("HTTP 500", str(caught.exception))
 
+    def test_log_records_metadata_and_response_without_passwords(self):
+        with self.assertRaises(rdwebapps.AppError):
+            self.call((200, "", password_page("tr5")))
+        log = self.log_text()
+        self.assertNotIn("old-secret", log)
+        self.assertNotIn("new-secret", log)
+        self.assertIn("length=10", log)
+        self.assertIn("classes=2", log)
+        self.assertIn("lowercase=9", log)
+        self.assertIn("symbols=1", log)
+        self.assertIn("POST answered 200", log)
+        self.assertIn("tr5=", log)
+        self.assertIn("message tr5", log)
+
+    def test_log_records_success_and_redirect_error(self):
+        self.call((200, "", password_page("tr1")))
+        self.assertIn("password change succeeded", self.log_text())
+        with self.assertRaises(rdwebapps.AppError):
+            self.call((302, "password.aspx?Error=FailedLogon", b""))
+        log = self.log_text()
+        self.assertIn("Error=FailedLogon", log)
+        self.assertNotIn("secret", log)
+
+    def test_password_profile_counts_categories(self):
+        profile = rdwebapps.password_profile("Abcdef12!?")
+        self.assertEqual(
+            "length=10 classes=4 lowercase=5 uppercase=1 digits=2 symbols=2",
+            profile,
+        )
+
     def test_empty_passwords_do_not_send_anything(self):
         with mock.patch.object(rdwebapps, "http_request") as request:
             with self.assertRaises(rdwebapps.AppError):
@@ -1354,11 +1401,18 @@ class ChangeAccountPasswordTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        self.patch = mock.patch.object(rdwebapps, "CONFIG_PATH", self.config_path)
-        self.patch.start()
+        self.patches = [
+            mock.patch.object(rdwebapps, "CONFIG_PATH", self.config_path),
+            mock.patch.object(
+                rdwebapps, "DATA_DIR", Path(self.tempdir.name) / "data"
+            ),
+        ]
+        for patch in self.patches:
+            patch.start()
 
     def tearDown(self):
-        self.patch.stop()
+        for patch in reversed(self.patches):
+            patch.stop()
         self.tempdir.cleanup()
 
     def test_success_changes_on_server_then_stores_new_password(self):
@@ -1386,6 +1440,11 @@ class ChangeAccountPasswordTests(unittest.TestCase):
             FEED_URL, r"EXAMPLE\alice", "old-secret", "new-secret"
         )
         self.assertEqual([("new-secret", r"EXAMPLE\alice")], calls)
+        log = (Path(self.tempdir.name) / "data" / "password.log").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("secret", log)
+        self.assertIn("keyring updated", log)
 
     def test_server_failure_keeps_the_stored_password(self):
         with (

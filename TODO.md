@@ -9,7 +9,8 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 - [ ] 2026-12-06 — Check the purge when an application is removed server-side
 - [ ] 2026-12-24 — Confirm one real server password change end to end
   (`change-password` and the GUI dialog): success response, keyring update
-  and login with the new password
+  and login with the new password. Blocked on 2026-12-24 by the domain's
+  minimum password age (password changed shortly before); retry the next day
 
 ## To decide
 

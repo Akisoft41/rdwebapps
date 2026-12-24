@@ -101,10 +101,18 @@ The current password comes from the keyring, and every password stays out of
 
 The page is called once: a refused current password counts as a failed logon
 on the domain and is not retried automatically. The server's message is shown
-as is (wrong current password, domain complexity rules, password change not
-allowed). The keyring is updated only after the server accepts the change, then
+as is (wrong current password, domain rules, password change not allowed). The
+domain rules message covers length, complexity, history and minimum password
+age; a password changed fewer than the minimum age ago cannot be changed
+again. The keyring is updated only after the server accepts the change, then
 read back to catch a broken keyring. The page must be enabled on the server
 (`PasswordChangeEnabled` in the RDWeb application settings).
+
+Each attempt is recorded in `~/.local/share/rdwebapps/password.log` (mode
+0600, rotated at 1 MB): password metadata (length, number of lowercase,
+uppercase, digits and symbols, never a character), page address, HTTP status,
+redirect, visible server rows and result. Passwords and request bodies are
+never logged.
 
 In the management window, the configuration dialog has a **Server password**
 row with a **Change…** button for the same operation. The dialog asks for the

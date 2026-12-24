@@ -862,3 +862,33 @@ logo for 14 applications, and `cmd` publishes a black console.
 - A real password change remains to be confirmed (success page, keyring
   update, login with the new password).
 - The page path assumes the default `en-US` RD Web portal folder.
+
+## 2026-12-24 — Password change log and domain rules
+
+### What changed
+
+- `password.log` (mode 0600, rotated above 1 MB) records each password change
+  attempt: account, page address, new password metadata (length, per-category
+  counts, number of classes, same-as-current flag), HTTP status, `Location`,
+  body length, visible page rows with their warning text, `Error=` code,
+  result and keyring update. No password character, hash, POST body or cookie
+  is written. The GUI and the CLI share the log.
+- The domain rules error message now names all the covered rules: length,
+  complexity, history and minimum password age.
+
+### Findings
+
+- A real attempt with a generated 20-character password (lowercase, uppercase,
+  digits) was refused with `Error=ComplexityFailed`. A second attempt with
+  20 characters and all four classes (symbols included) was refused the same
+  way.
+- Pascal confirmed his domain password had been changed shortly before: the
+  domain's minimum password age (often one day) blocks a new change until it
+  has passed. The password was left unchanged and the keyring was not
+  touched. The success path remains to be confirmed once the minimum age has
+  elapsed (`TODO.md`).
+
+### Verification
+
+- 108 unit tests pass, including that the log contains metadata and server
+  rows but no password value.
