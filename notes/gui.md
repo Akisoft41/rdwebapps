@@ -160,6 +160,28 @@ name built from `lpstat -e`, and a shared directory with a folder picker.
 - A successful save triggers a refresh immediately, so a bad credential is
   visible right away instead of at the next manual refresh.
 
+## Server password dialog
+
+The configuration dialog has a **Server password** row with a **Change…**
+button. It opens a modal **Change server password** dialog for the configured
+account (shown read-only) with:
+
+- **New password** and **Confirm new password** entries, masked, with a
+  **Show password** check box that reveals both;
+- **Generate…**, which unfolds a **Password generator** panel: length spin
+  button (8 to 64, default 20) and check boxes for lowercase, uppercase,
+  digits and symbols (defaults: first three on, symbols off). The password is
+  generated when the panel opens and again on every option change, fills both
+  entries, checks **Show password**, and uses the same core generator as the
+  command line;
+- **Change password** / **Cancel** buttons and an inline error label.
+
+Empty or mismatching new passwords are rejected in the dialog without a
+request. The server call runs in a worker thread while the dialog stays open
+and its buttons are disabled. On an error the message stays in the dialog
+with the fields intact; the keyring is not changed. On success the dialog
+closes and the status line says `Password changed for <account>.`
+
 ## Verification
 
 The window is built and shown against the real display in a smoke test (timed

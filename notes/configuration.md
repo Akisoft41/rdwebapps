@@ -145,3 +145,49 @@ printf '%s\n' "$PASSWORD" | rdwebapps login --feed rds.example.com \
 
 The password still never appears in `argv`. The single trailing newline from
 `printf` is stripped; the rest of the line is taken as-is.
+
+## Server password change
+
+`change-password` (and the GUI dialog) changes the account's Windows password
+through the RD Web portal page, not through the feed. The page address is
+derived from the configured feed URL: the `/Feed/webfeed.aspx` suffix is
+replaced by the portal prefix plus `/RDWeb/Pages/en-US/password.aspx`. A feed
+address outside a `/RDWeb` virtual directory is refused; the language folder
+is the default `en-US` one. Only HTTPS and the portal's own origin are used.
+
+The POST sends the four fields of the portal form, urlencoded in the body:
+`DomainUserName` (the configured `DOMAIN\user`), `UserPass` (the current
+password from the keyring), `NewUserPass` and `ConfirmNewUserPass`.
+
+The password is sent once. No automatic retry is made: a wrong current
+password counts as a failed logon on the domain and could trip the account
+lockout policy.
+
+Response handling, verified on the live page for the error path:
+
+- a visible `tr1` row on the returned page, or a redirect with
+  `Error=PasswordSuccess`, means success;
+- visible error rows map to explicit messages: `tr2` empty new password,
+  `tr3` mismatch, `tr4` change not allowed for the account, `tr5` domain
+  complexity/history rules, `trErrorIncorrectCredentials` refused account or
+  current password;
+- redirects with `Error=FailedLogon`, `ComplexityFailed`,
+  `FailedBlankPassword`, `FailedPasswordMatch` or `FailedGeneric` map to the
+  same messages; an unknown code is reported with its code;
+- a redirect to another host is refused; a same-origin redirect without an
+  error is fetched once with GET and checked the same way;
+- any other status or an unrecognized page is an error, and the keyring is
+  left untouched.
+
+Only after success is the new password stored in the single keyring entry
+and read back; a keyring that does not return it is reported.
+
+The generator is `generate_password()` in the core: length 8 to 64 (default
+20), lowercase, uppercase, digits and symbols, with defaults on for the first
+three. It uses `secrets`, keeps at least one character from every selected
+category, and its symbols are ASCII without space, quotes, backslash or
+apostrophe. Non-interactive use:
+
+```bash
+printf '%s\n' "$NEW_PASSWORD" | rdwebapps change-password --password-stdin
+```

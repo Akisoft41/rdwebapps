@@ -7,10 +7,12 @@ The tool subscribes to a feed, lists the published applications, writes a
 refreshes them automatically. Every application opens in its own window
 through FreeRDP, with the launcher icon in the taskbar.
 
-**Status: feature complete for daily use.** `login`, `refresh`, `list`,
-`launch` and `gui` are implemented; the install script and the systemd timer
-are still missing. The feed side is verified against a live deployment; the
-first remote desktop connection still has to be confirmed.
+**Status: feature complete for daily use.** `login`, `change-password`,
+`refresh`, `list`, `launch` and `gui` are implemented, with the install script
+and the systemd timer. The feed side is verified against a live deployment;
+the first remote desktop connection still has to be confirmed. The password
+change page was checked against a live deployment; one real password change
+still has to be confirmed end to end.
 
 ## Background
 
@@ -77,6 +79,7 @@ entry are kept.
 ```bash
 rdwebapps login --feed rds.example.com --user 'EXAMPLE\alice'
 rdwebapps login --feed https://rds.example.com/RDWeb/Feed/webfeed.aspx
+rdwebapps change-password    # change the account password on the server
 rdwebapps refresh            # fetch the feed and write the launchers
 rdwebapps list               # known applications
 rdwebapps launch accounting  # opens the RemoteApp in its own window
@@ -86,6 +89,35 @@ rdwebapps gui                # GTK3 management window
 `login` asks for what is missing and reads the password on the terminal.
 `--password-stdin` reads it from standard input instead, for scripts. The
 password is never a command-line argument.
+
+### Changing the password on the server
+
+`rdwebapps change-password` changes the configured account's Windows password
+through the RD Web portal's password page, derived from the feed address
+(`/RDWeb/Pages/en-US/password.aspx`, same HTTPS origin). It asks for the new
+password twice on the terminal, or reads one line with `--password-stdin`.
+The current password comes from the keyring, and every password stays out of
+`argv`, logs and the configuration file.
+
+The page is called once: a refused current password counts as a failed logon
+on the domain and is not retried automatically. The server's message is shown
+as is (wrong current password, domain complexity rules, password change not
+allowed). The keyring is updated only after the server accepts the change, then
+read back to catch a broken keyring. The page must be enabled on the server
+(`PasswordChangeEnabled` in the RDWeb application settings).
+
+In the management window, the configuration dialog has a **Server password**
+row with a **Change…** button for the same operation. The dialog asks for the
+new password and its confirmation, and offers **Generate…**: a panel with a
+length (8 to 64, default 20) and check boxes for lowercase, uppercase, digits
+and symbols (defaults: lowercase, uppercase and digits; symbols off). The
+password is generated with `secrets`, with at least one character of each
+checked category; symbols are ASCII without spaces, quotes, backslash or
+apostrophe. **Show password** is checked automatically to read the generated
+password. Changing an option regenerates the password. Nothing is stored
+before **Change password** is confirmed.
+
+Details: [`notes/configuration.md`](notes/configuration.md).
 
 ### Feed address
 
@@ -113,9 +145,9 @@ holds only the feed and the account:
 }
 ```
 
-The password lives in gnome-keyring under the service `rdwebapps`, scoped per
-account and feed. The secret is read back after storing, so a broken keyring
-fails at login instead of at the first refresh.
+The password lives in gnome-keyring under the service `rdwebapps`, in a
+single entry. The secret is read back after storing, so a broken keyring fails
+at login instead of at the first refresh.
 
 `category` is the name of the menu category created for the applications
 (default `RemoteApps`). An empty string keeps them in the standard `Network`
@@ -178,6 +210,10 @@ the core stays usable without PyGObject. Details:
 - The **password** lives in the keyring, never in a file or in `argv`. The
   keyring entry holds the password alone; the account and feed stay in the
   configuration.
+- The **server password change** uses the RD Web password page on the feed's
+  own HTTPS origin, with one attempt and no automatic retry; the keyring is
+  updated only after the server accepts the change. The generator uses
+  `secrets` and keeps at least one character of each selected category.
 - FreeRDP receives its arguments through `stdin` (`/args-from: stdin`), which
   keeps the password out of the process list.
 - RemoteApps are launched with `/cert:tofu` for the internal broker

@@ -7,6 +7,9 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 - [ ] 2026-12-06 — Behaviour when the internal certificate changes (tofu:
   new acceptance)
 - [ ] 2026-12-06 — Check the purge when an application is removed server-side
+- [ ] 2026-12-24 — Confirm one real server password change end to end
+  (`change-password` and the GUI dialog): success response, keyring update
+  and login with the new password
 
 ## To decide
 

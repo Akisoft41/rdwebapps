@@ -1095,5 +1095,390 @@ class RedirectionTests(unittest.TestCase):
                 )
 
 
+class GeneratePasswordTests(unittest.TestCase):
+    def test_defaults_length_and_categories(self):
+        password = rdwebapps.generate_password(
+            rdwebapps.PASSWORD_DEFAULT_LENGTH, True, True, True, False
+        )
+        self.assertEqual(rdwebapps.PASSWORD_DEFAULT_LENGTH, len(password))
+        self.assertEqual(
+            rdwebapps.PASSWORD_DEFAULT_LENGTH,
+            20,
+        )
+        self.assertTrue(any(c in rdwebapps.PASSWORD_LOWERCASE for c in password))
+        self.assertTrue(any(c in rdwebapps.PASSWORD_UPPERCASE for c in password))
+        self.assertTrue(any(c in rdwebapps.PASSWORD_DIGITS for c in password))
+        self.assertFalse(any(c in rdwebapps.PASSWORD_SYMBOLS for c in password))
+
+    def test_bounds_are_inclusive(self):
+        for length in (rdwebapps.PASSWORD_MIN_LENGTH, rdwebapps.PASSWORD_MAX_LENGTH):
+            password = rdwebapps.generate_password(length, True, True, True, True)
+            self.assertEqual(length, len(password))
+
+    def test_at_least_one_character_per_selected_category(self):
+        password = rdwebapps.generate_password(12, True, False, True, False)
+        self.assertEqual(12, len(password))
+        allowed = rdwebapps.PASSWORD_LOWERCASE + rdwebapps.PASSWORD_DIGITS
+        self.assertTrue(set(password) <= set(allowed))
+        self.assertTrue(any(c in rdwebapps.PASSWORD_LOWERCASE for c in password))
+        self.assertTrue(any(c in rdwebapps.PASSWORD_DIGITS for c in password))
+
+    def test_symbols_only(self):
+        password = rdwebapps.generate_password(8, False, False, False, True)
+        self.assertTrue(all(c in rdwebapps.PASSWORD_SYMBOLS for c in password))
+        for forbidden in ' "\'\\':
+            self.assertNotIn(forbidden, rdwebapps.PASSWORD_SYMBOLS)
+
+    def test_no_category_rejected(self):
+        with self.assertRaises(rdwebapps.AppError):
+            rdwebapps.generate_password(20, False, False, False, False)
+
+    def test_invalid_length_rejected(self):
+        for length in (7, 65, -1, 20.0, "20", True, None):
+            with self.subTest(length=length), self.assertRaises(rdwebapps.AppError):
+                rdwebapps.generate_password(length, True, True, True, True)
+
+    def test_non_boolean_category_rejected(self):
+        with self.assertRaises(rdwebapps.AppError):
+            rdwebapps.generate_password(20, 1, True, True, True)
+
+    def test_length_shorter_than_categories_rejected(self):
+        with self.assertRaises(rdwebapps.AppError):
+            rdwebapps.generate_password(2, True, True, True, False)
+
+    def test_generated_passwords_differ(self):
+        first = rdwebapps.generate_password(20, True, True, True, False)
+        second = rdwebapps.generate_password(20, True, True, True, False)
+        self.assertNotEqual(first, second)
+
+
+class PasswordPageTests(unittest.TestCase):
+    def test_password_page_url(self):
+        self.assertEqual(
+            "https://rds.example.com/RDWeb/Pages/en-US/password.aspx",
+            rdwebapps.password_page_url(FEED_URL),
+        )
+        self.assertEqual(
+            "https://rds.example.com/RDWeb/Pages/en-US/password.aspx",
+            rdwebapps.password_page_url("rds.example.com"),
+        )
+
+    def test_non_standard_portal_rejected(self):
+        with self.assertRaises(rdwebapps.AppError):
+            rdwebapps.password_page_url(
+                "https://rds.example.com/custom/webfeed.aspx"
+            )
+
+
+def password_page(*visible_rows):
+    rows = ['<tr id="tr1" style="display:none">ok</tr>']
+    for ident in visible_rows:
+        rows.append(f'<tr id="{ident}" style="display:">message</tr>')
+    return ("<html><table>" + "".join(rows) + "</table></html>").encode("utf-8")
+
+
+class FakeHttpResponse:
+    def __init__(self, status, headers, body):
+        self.status = status
+        self.headers = headers
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+class FakeOpener:
+    def __init__(self, outcome):
+        self.outcome = outcome
+
+    def open(self, request, timeout=None):
+        if isinstance(self.outcome, Exception):
+            raise self.outcome
+        return self.outcome
+
+
+class HttpRequestTests(unittest.TestCase):
+    def test_returns_status_location_and_body(self):
+        response = FakeHttpResponse(200, {"Location": ""}, b"body")
+        with mock.patch.object(
+            rdwebapps.urllib.request, "build_opener", return_value=FakeOpener(response)
+        ):
+            result = rdwebapps.http_request(
+                rdwebapps.urllib.request.Request("https://rds.example.com/")
+            )
+        self.assertEqual((200, "", b"body"), result)
+
+    def test_redirect_is_returned_not_followed(self):
+        error = rdwebapps.urllib.error.HTTPError(
+            "https://rds.example.com/password.aspx",
+            302,
+            "Found",
+            {"Location": "password.aspx?Error=FailedLogon"},
+            io.BytesIO(b""),
+        )
+        with mock.patch.object(
+            rdwebapps.urllib.request, "build_opener", return_value=FakeOpener(error)
+        ):
+            status, location, body = rdwebapps.http_request(
+                rdwebapps.urllib.request.Request("https://rds.example.com/")
+            )
+        self.assertEqual(302, status)
+        self.assertEqual("password.aspx?Error=FailedLogon", location)
+        self.assertEqual(b"", body)
+
+    def test_network_failure_is_an_app_error(self):
+        error = rdwebapps.urllib.error.URLError("timed out")
+        with mock.patch.object(
+            rdwebapps.urllib.request, "build_opener", return_value=FakeOpener(error)
+        ):
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.http_request(
+                    rdwebapps.urllib.request.Request("https://rds.example.com/")
+                )
+
+
+class ChangePasswordOnServerTests(unittest.TestCase):
+    def call(self, *responses, current="old-secret", new="new-secret"):
+        with mock.patch.object(
+            rdwebapps, "http_request", side_effect=list(responses)
+        ) as request:
+            rdwebapps.change_password_on_server(
+                FEED_URL, r"EXAMPLE\alice", current, new
+            )
+        return request
+
+    def test_post_sends_the_form_and_accepts_visible_success(self):
+        request = self.call((200, "", password_page("tr1")))
+        self.assertEqual(1, request.call_count)
+        sent = request.call_args.args[0]
+        self.assertEqual(
+            "https://rds.example.com/RDWeb/Pages/en-US/password.aspx",
+            sent.full_url,
+        )
+        self.assertEqual("POST", sent.get_method())
+        self.assertEqual(
+            {
+                "DomainUserName": [r"EXAMPLE\alice"],
+                "UserPass": ["old-secret"],
+                "NewUserPass": ["new-secret"],
+                "ConfirmNewUserPass": ["new-secret"],
+            },
+            rdwebapps.urllib.parse.parse_qs(sent.data.decode("utf-8")),
+        )
+        self.assertNotIn("secret", sent.full_url)
+
+    def test_redirect_with_success_query_is_success(self):
+        request = self.call((302, "password.aspx?Error=PasswordSuccess", b""))
+        self.assertEqual(1, request.call_count)
+
+    def test_redirect_with_error_query_is_reported(self):
+        with self.assertRaises(rdwebapps.AppError) as caught:
+            self.call((302, "password.aspx?Error=FailedLogon", b""))
+        self.assertIn("current password", str(caught.exception))
+
+    def test_unknown_error_query_is_reported(self):
+        with self.assertRaises(rdwebapps.AppError) as caught:
+            self.call((302, "password.aspx?Error=NewCode", b""))
+        self.assertIn("NewCode", str(caught.exception))
+
+    def test_redirect_without_error_fetches_the_page(self):
+        request = self.call(
+            (302, "password.aspx", b""),
+            (200, "", password_page("tr1")),
+        )
+        self.assertEqual(2, request.call_count)
+        self.assertEqual("GET", request.call_args_list[1].args[0].get_method())
+
+    def test_redirect_to_another_host_is_refused(self):
+        with self.assertRaises(rdwebapps.AppError):
+            self.call((302, "https://evil.example.com/password.aspx", b""))
+        with mock.patch.object(rdwebapps, "http_request") as request:
+            request.return_value = (
+                302,
+                "https://evil.example.com/password.aspx",
+                b"",
+            )
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_password_on_server(
+                    FEED_URL, r"EXAMPLE\alice", "old", "new"
+                )
+            self.assertEqual(1, request.call_count)
+
+    def test_visible_error_rows_are_reported(self):
+        for row, expected in (
+            ("tr2", "empty"),
+            ("tr3", "do not match"),
+            ("tr4", "does not allow"),
+            ("tr5", "domain requirements"),
+            ("trErrorIncorrectCredentials", "current password"),
+        ):
+            with self.subTest(row=row), self.assertRaises(rdwebapps.AppError) as caught:
+                self.call((200, "", password_page(row)))
+            self.assertIn(expected, str(caught.exception))
+
+    def test_unexpected_page_is_an_error(self):
+        with self.assertRaises(rdwebapps.AppError):
+            self.call((200, "", b"<html><body>hello</body></html>"))
+
+    def test_http_error_is_reported(self):
+        with self.assertRaises(rdwebapps.AppError) as caught:
+            self.call((500, "", b""))
+        self.assertIn("HTTP 500", str(caught.exception))
+
+    def test_empty_passwords_do_not_send_anything(self):
+        with mock.patch.object(rdwebapps, "http_request") as request:
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_password_on_server(FEED_URL, r"EXAMPLE\alice", "", "new")
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_password_on_server(FEED_URL, r"EXAMPLE\alice", "old", "")
+        request.assert_not_called()
+
+
+class ChangeAccountPasswordTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.tempdir.name) / "config.json"
+        self.config_path.write_text(
+            json.dumps(
+                {
+                    "feed_url": FEED_URL,
+                    "domain": "EXAMPLE",
+                    "username": "alice",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.patch = mock.patch.object(rdwebapps, "CONFIG_PATH", self.config_path)
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tempdir.cleanup()
+
+    def test_success_changes_on_server_then_stores_new_password(self):
+        stored = {"value": "old-secret"}
+        calls = []
+
+        def lookup(account="", feed_url=""):
+            return stored["value"]
+
+        def store(password, account=""):
+            calls.append((password, account))
+            stored["value"] = password
+
+        with (
+            mock.patch.object(rdwebapps, "lookup_password", side_effect=lookup),
+            mock.patch.object(rdwebapps, "store_password", side_effect=store),
+            mock.patch.object(
+                rdwebapps, "change_password_on_server"
+            ) as change,
+        ):
+            account = rdwebapps.change_account_password("new-secret")
+
+        self.assertEqual(r"EXAMPLE\alice", account)
+        change.assert_called_once_with(
+            FEED_URL, r"EXAMPLE\alice", "old-secret", "new-secret"
+        )
+        self.assertEqual([("new-secret", r"EXAMPLE\alice")], calls)
+
+    def test_server_failure_keeps_the_stored_password(self):
+        with (
+            mock.patch.object(rdwebapps, "lookup_password", return_value="old-secret"),
+            mock.patch.object(rdwebapps, "store_password") as store,
+            mock.patch.object(
+                rdwebapps,
+                "change_password_on_server",
+                side_effect=rdwebapps.AppError("refused"),
+            ),
+        ):
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_account_password("new-secret")
+        store.assert_not_called()
+
+    def test_missing_stored_password_does_not_call_the_server(self):
+        with (
+            mock.patch.object(rdwebapps, "lookup_password", return_value=None),
+            mock.patch.object(rdwebapps, "store_password") as store,
+            mock.patch.object(rdwebapps, "change_password_on_server") as change,
+        ):
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_account_password("new-secret")
+        change.assert_not_called()
+        store.assert_not_called()
+
+    def test_keyring_read_back_is_checked(self):
+        with (
+            mock.patch.object(rdwebapps, "lookup_password", return_value="old-secret"),
+            mock.patch.object(rdwebapps, "store_password"),
+            mock.patch.object(rdwebapps, "change_password_on_server"),
+        ):
+            with self.assertRaises(rdwebapps.AppError):
+                rdwebapps.change_account_password("new-secret")
+
+
+class ChangePasswordCliTests(unittest.TestCase):
+    def test_parser_accepts_change_password(self):
+        args = rdwebapps.build_parser().parse_args(["change-password"])
+        self.assertIs(rdwebapps.cmd_change_password, args.func)
+        self.assertFalse(args.password_stdin)
+
+        args = rdwebapps.build_parser().parse_args(
+            ["change-password", "--password-stdin"]
+        )
+        self.assertTrue(args.password_stdin)
+
+    def test_read_new_password_from_stdin(self):
+        with mock.patch.object(rdwebapps.sys, "stdin", io.StringIO("secret\n")):
+            self.assertEqual("secret", rdwebapps.read_new_password(True))
+
+    def test_read_new_password_from_stdin_rejects_empty(self):
+        for text in ("", "\n"):
+            with self.subTest(text=text):
+                with mock.patch.object(
+                    rdwebapps.sys, "stdin", io.StringIO(text)
+                ), self.assertRaises(rdwebapps.AppError):
+                    rdwebapps.read_new_password(True)
+
+    def test_terminal_prompts_twice_and_compares(self):
+        fake_stdin = mock.Mock()
+        fake_stdin.isatty.return_value = True
+        with (
+            mock.patch.object(rdwebapps.sys, "stdin", fake_stdin),
+            mock.patch.object(
+                rdwebapps.getpass, "getpass", side_effect=["secret", "secret"]
+            ),
+        ):
+            self.assertEqual("secret", rdwebapps.read_new_password(False))
+        with (
+            mock.patch.object(rdwebapps.sys, "stdin", fake_stdin),
+            mock.patch.object(
+                rdwebapps.getpass, "getpass", side_effect=["secret", "other"]
+            ),
+            self.assertRaises(rdwebapps.AppError),
+        ):
+            rdwebapps.read_new_password(False)
+
+    def test_cmd_change_password_uses_stdin_and_reports_account(self):
+        args = argparse.Namespace(password_stdin=True)
+        stream = io.StringIO()
+        with (
+            mock.patch.object(rdwebapps.sys, "stdin", io.StringIO("new-secret\n")),
+            mock.patch.object(
+                rdwebapps, "change_account_password", return_value=r"EXAMPLE\alice"
+            ) as change,
+            contextlib.redirect_stdout(stream),
+        ):
+            rdwebapps.cmd_change_password(args)
+        change.assert_called_once_with("new-secret")
+        self.assertIn(r"EXAMPLE\alice", stream.getvalue())
+        self.assertNotIn("new-secret", stream.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

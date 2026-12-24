@@ -808,3 +808,57 @@ after `/wm-class:rdwebapps-cmd`, the window (`WM_CLASS = "RAIL",
 VisualGest icon carried by the window. The taskbar and the menu now show the
 same icon. The icon content itself is unchanged: the feed publishes the same
 logo for 14 applications, and `cmd` publishes a black console.
+
+## 2026-12-24 — Change the account password on the server
+
+### What changed
+
+- `rdwebapps change-password` changes the configured account's Windows
+  password through the RD Web portal page, using the stored account and
+  current password (keyring). The new password is asked twice on the terminal
+  or read once from standard input with `--password-stdin`; it never appears
+  in `argv`, logs or the configuration file.
+- The portal page address is derived from the configured feed URL: the
+  `/Feed/webfeed.aspx` suffix becomes `/RDWeb/Pages/en-US/password.aspx`. A
+  feed outside a `/RDWeb` virtual directory is refused. The POST goes only to
+  that HTTPS origin; a redirect to another host is refused.
+- One POST is sent, with the portal fields `DomainUserName`, `UserPass`,
+  `NewUserPass` and `ConfirmNewUserPass`. There is no automatic retry: a
+  refused current password is a failed logon on the domain.
+- The response is interpreted from the page: a visible success row (`tr1`) or
+  `Error=PasswordSuccess` means success; visible error rows and
+  `Error=` codes (refused credentials, complexity, mismatch, blank password,
+  not allowed, generic) are reported with explicit messages. An unrecognized
+  page is an error.
+- The keyring is updated only after the server accepts the change, then read
+  back to verify it. The keyring still holds a single entry.
+- The GUI configuration dialog has a **Server password** row with a
+  **Change…** button that opens a dedicated dialog. The server call runs in a
+  worker thread so the window stays responsive; validation and server errors
+  stay in the dialog without changing the keyring.
+- The dialog has **Generate…** with a panel like `pass-popup`: length 8 to 64
+  (default 20) and lowercase, uppercase, digits and symbols (defaults: first
+  three on, symbols off), regenerated on every option change. The generator
+  is in the core (`generate_password`), uses `secrets`, guarantees at least
+  one character from each selected category and uses ASCII symbols without
+  space, quotes, backslash or apostrophe. Both entries are filled and
+  **Show password** is checked automatically.
+- The README status line was corrected while documenting the command: the
+  install script and the systemd timer are present, not missing.
+
+### Verification
+
+- 105 unit tests pass, including the generator bounds and categories, the
+  portal URL derivation, form fields, redirect and error handling, keyring
+  update order and the CLI input paths. The network is mocked.
+- Read-only checks against the live portal: `password.aspx` under
+  `/RDWeb/Pages/en-US/` answers 200 with the four fields; an empty POST is
+  answered by a redirect to `?Error=FailedLogon`. No real credentials were
+  sent, so the success path has not been exercised end to end yet; this is
+  recorded in `TODO.md`.
+
+### Open points
+
+- A real password change remains to be confirmed (success page, keyring
+  update, login with the new password).
+- The page path assumes the default `en-US` RD Web portal folder.

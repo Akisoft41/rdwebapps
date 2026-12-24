@@ -5,6 +5,7 @@
 See README.md, TODO.md and notes/ for details.
 
     rdwebapps login
+    rdwebapps change-password
     rdwebapps refresh
     rdwebapps launch <slug>
     rdwebapps list
@@ -20,6 +21,7 @@ import getpass
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -27,6 +29,9 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -38,6 +43,17 @@ from urllib.parse import urljoin, urlsplit
 APP_ID = "rdwebapps"
 KEYRING_SERVICE = "rdwebapps"
 FEED_PATH = "/RDWeb/Feed/webfeed.aspx"
+PASSWORD_PAGE_PATH = "Pages/en-US/password.aspx"
+PASSWORD_HTTP_TIMEOUT = 30
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 64
+PASSWORD_DEFAULT_LENGTH = 20
+PASSWORD_LOWERCASE = "abcdefghijklmnopqrstuvwxyz"
+PASSWORD_UPPERCASE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+PASSWORD_DIGITS = "0123456789"
+# Printable ASCII without space, quotes, backslash or apostrophe: fewer
+# keyboard-layout and remote-field mishaps.
+PASSWORD_SYMBOLS = "!@#$%^&*()-_=+[]{};:,./?"
 LAUNCHER_PREFIX = "rdwebapps-"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -183,6 +199,222 @@ def lookup_password(account: str = "", feed_url: str = "") -> str | None:
             store_password(secret, account)
             secret_tool("clear", *legacy)
     return secret
+
+
+# --- Password generator and server password change --------------------------
+
+
+def generate_password(
+    length: int,
+    lowercase: bool,
+    uppercase: bool,
+    digits: bool,
+    symbols: bool,
+) -> str:
+    """Random password with at least one character from each selected set."""
+    if isinstance(length, bool) or not isinstance(length, int):
+        fail("the password length must be an integer")
+    if length < PASSWORD_MIN_LENGTH or length > PASSWORD_MAX_LENGTH:
+        fail(
+            f"the password length must be between {PASSWORD_MIN_LENGTH} "
+            f"and {PASSWORD_MAX_LENGTH}"
+        )
+    options = [
+        (lowercase, PASSWORD_LOWERCASE),
+        (uppercase, PASSWORD_UPPERCASE),
+        (digits, PASSWORD_DIGITS),
+        (symbols, PASSWORD_SYMBOLS),
+    ]
+    for value, _chars in options:
+        if not isinstance(value, bool):
+            fail("each password category option must be true or false")
+    selected = [chars for enabled, chars in options if enabled]
+    if not selected:
+        fail("select at least one character category")
+    if length < len(selected):
+        fail("the password length is too short for the selected categories")
+
+    pool = "".join(selected)
+    characters = [secrets.choice(chars) for chars in selected]
+    characters.extend(
+        secrets.choice(pool) for _ in range(length - len(characters))
+    )
+    secrets.SystemRandom().shuffle(characters)
+    return "".join(characters)
+
+
+def password_page_url(feed_url: str) -> str:
+    """Password change page of the RD Web portal the feed belongs to."""
+    parts = urlsplit(normalize_feed_url(feed_url))
+    prefix = parts.path.rsplit("/", 2)[0]
+    if not prefix.lower().endswith("/rdweb"):
+        fail("the feed address has no standard RDWeb portal to change the password")
+    return f"https://{parts.netloc}{prefix}/{PASSWORD_PAGE_PATH}"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def http_request(
+    request: urllib.request.Request,
+    timeout: int = PASSWORD_HTTP_TIMEOUT,
+) -> tuple[int, str, bytes]:
+    """Send one HTTPS request without following redirects.
+
+    Returns the status, the Location header (or an empty string) and the body.
+    """
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            location = response.headers.get("Location", "")
+            return response.status, str(location), response.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read()
+        except OSError:
+            body = b""
+        location = exc.headers.get("Location", "") if exc.headers else ""
+        return exc.code, str(location), body
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        fail(f"cannot reach the password page: {reason}")
+
+
+_PASSWORD_ROW_MESSAGES = {
+    "tr2": "the new password is empty",
+    "tr3": "the new passwords do not match",
+    "tr4": "the server does not allow this account to change its password",
+    "tr5": "the new password does not meet the domain requirements",
+    "trErrorIncorrectCredentials": (
+        "the server refused the account name or the current password"
+    ),
+}
+
+_PASSWORD_QUERY_ERRORS = {
+    "FailedLogon": (
+        "the server refused the account name or the current password"
+    ),
+    "ComplexityFailed": "the new password does not meet the domain requirements",
+    "FailedBlankPassword": "the new password is empty",
+    "FailedPasswordMatch": "the new passwords do not match",
+    "FailedGeneric": "the server refused the password change",
+}
+
+
+def visible_password_rows(html: str) -> set[str]:
+    """Identifiers of table rows that the password page shows."""
+    rows: set[str] = set()
+    for match in re.finditer(r"<tr\b([^>]*)>", html, re.IGNORECASE):
+        attributes = match.group(1)
+        ident = re.search(r'\bid="([^"]+)"', attributes)
+        if not ident:
+            continue
+        if re.search(r"display\s*:\s*none", attributes, re.IGNORECASE):
+            continue
+        rows.add(ident.group(1))
+    return rows
+
+
+def interpret_password_page(status: int, body: bytes) -> None:
+    """Accept the success marker, otherwise report the page's error."""
+    if status != 200:
+        fail(f"the password page answered HTTP {status}")
+    rows = visible_password_rows(decode_text(body))
+    if "tr1" in rows:
+        return
+    for ident, message in _PASSWORD_ROW_MESSAGES.items():
+        if ident in rows:
+            fail(message)
+    fail("unexpected response from the password page; the password was not changed")
+
+
+def change_password_on_server(
+    feed_url: str,
+    account: str,
+    current_password: str,
+    new_password: str,
+) -> None:
+    """Change the account password through the RD Web portal page.
+
+    A single attempt is made: a failed logon counts towards the domain lockout
+    policy and must not be retried automatically.
+    """
+    if not current_password:
+        fail("the current password is empty")
+    if not new_password:
+        fail("the new password is empty")
+    page_url = password_page_url(feed_url)
+    body = urllib.parse.urlencode(
+        {
+            "DomainUserName": account,
+            "UserPass": current_password,
+            "NewUserPass": new_password,
+            "ConfirmNewUserPass": new_password,
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        page_url,
+        data=body,
+        method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    status, location, response_body = http_request(request)
+
+    if status in {301, 302, 303, 307, 308}:
+        if not location:
+            fail("the password page redirected without a target")
+        target = urllib.parse.urljoin(page_url, location)
+        parts = urlsplit(target)
+        origin = urlsplit(page_url)
+        if (
+            parts.scheme.lower() != "https"
+            or parts.netloc.lower() != origin.netloc.lower()
+        ):
+            fail("the password page redirected to another host; password unchanged")
+        errors = urllib.parse.parse_qs(parts.query).get("Error")
+        if errors:
+            code = errors[0]
+            if code == "PasswordSuccess":
+                return
+            if code in _PASSWORD_QUERY_ERRORS:
+                fail(_PASSWORD_QUERY_ERRORS[code])
+            fail(f"the server refused the password change ({code})")
+        status, location, response_body = http_request(
+            urllib.request.Request(target, method="GET")
+        )
+        if status in {301, 302, 303, 307, 308}:
+            fail("the password page redirected again; the password was not changed")
+
+    interpret_password_page(status, response_body)
+
+
+def change_account_password(new_password: str) -> str:
+    """Change the configured account on the server, then store the new password.
+
+    Returns the account name. The keyring is updated only once the server
+    accepts the change, and read back to catch a broken keyring.
+    """
+    if not new_password:
+        fail("the new password is empty")
+    config = load_config()
+    if not config.get("username"):
+        fail("no account configured; run login first")
+    if not config.get("feed_url"):
+        fail("no feed configured; run login first")
+    feed_url = normalize_feed_url(config["feed_url"])
+    account = account_name(config.get("domain", ""), config["username"])
+    current_password = lookup_password(account, feed_url)
+    if current_password is None:
+        fail("no password in the keyring for this account and feed; run login")
+    change_password_on_server(
+        feed_url, account, current_password, new_password
+    )
+    store_password(new_password, account)
+    if lookup_password(account, feed_url) != new_password:
+        fail("the keyring did not return the stored password")
+    return account
 
 
 # --- Files ------------------------------------------------------------------
@@ -1198,6 +1430,26 @@ def store_login(feed_url: str, domain: str, username: str, password: str) -> Non
     save_config(config)
 
 
+def read_new_password(from_stdin: bool) -> str:
+    if from_stdin:
+        password = sys.stdin.readline()
+        if password == "":
+            fail("no password on standard input")
+        password = password.rstrip("\n")
+        if not password:
+            fail("the password is empty")
+        return password
+    if not sys.stdin.isatty():
+        fail("no terminal to ask for the password; use --password-stdin")
+    first = getpass.getpass("New password: ")
+    if not first:
+        fail("the password is empty")
+    second = getpass.getpass("Confirm new password: ")
+    if first != second:
+        fail("the passwords do not match")
+    return first
+
+
 def save_account_config(
     feed: str,
     account_input: str,
@@ -1303,6 +1555,15 @@ def cmd_login(args: argparse.Namespace) -> None:
     store_login(feed_url, domain, username, password)
     print(
         f"Stored {account_name(domain, username)} for {feed_url} "
+        f"in the keyring ({KEYRING_SERVICE})."
+    )
+
+
+def cmd_change_password(args: argparse.Namespace) -> None:
+    new_password = read_new_password(args.password_stdin)
+    account = change_account_password(new_password)
+    print(
+        f"Changed the password for {account} and stored it "
         f"in the keyring ({KEYRING_SERVICE})."
     )
 
@@ -2465,6 +2726,15 @@ def run_gui() -> None:
             add_row("Domain (optional)", domain_entry)
             add_row("Password", password_entry)
             add_row("", show_password)
+            change_password_button = Gtk.Button(label="Change…")
+            change_password_button.set_tooltip_text(
+                "Change the account password on the RD Web server"
+            )
+            change_password_button.connect(
+                "clicked",
+                lambda _button: self.open_change_password_dialog(dialog),
+            )
+            add_row("Server password", change_password_button)
 
             separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
             grid.attach(separator, 0, row, 2, 1)
@@ -2539,6 +2809,234 @@ def run_gui() -> None:
             self.status_label.set_text("Configuration saved. Refreshing…")
             self.on_refresh(None)
 
+        def open_change_password_dialog(self, parent) -> None:
+            config = load_config()
+            if not config.get("username"):
+                self.show_error("No account configured; run login first.")
+                return
+            account = account_name(
+                config.get("domain", ""), config["username"]
+            )
+
+            dialog = Gtk.Dialog(
+                title="Change server password", transient_for=parent, modal=True
+            )
+            dialog.set_default_size(560, -1)
+            dialog.add_buttons(
+                "Cancel",
+                Gtk.ResponseType.CANCEL,
+                "Change password",
+                Gtk.ResponseType.OK,
+            )
+            dialog.set_default_response(Gtk.ResponseType.OK)
+
+            grid = Gtk.Grid(row_spacing=8, column_spacing=12)
+            grid.set_border_width(12)
+            grid.set_hexpand(True)
+            dialog.get_content_area().add(grid)
+
+            account_label = Gtk.Label(xalign=0, label=account)
+            account_label.set_selectable(True)
+
+            password_entry = Gtk.Entry(visibility=False)
+            password_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+            password_entry.set_placeholder_text("new password")
+            password_entry.set_hexpand(True)
+            password_entry.set_activates_default(True)
+
+            confirm_entry = Gtk.Entry(visibility=False)
+            confirm_entry.set_input_purpose(Gtk.InputPurpose.PASSWORD)
+            confirm_entry.set_placeholder_text("repeat the new password")
+            confirm_entry.set_hexpand(True)
+            confirm_entry.set_activates_default(True)
+
+            show_password = Gtk.CheckButton(label="Show password")
+
+            def on_show_toggled(button) -> None:
+                visible = button.get_active()
+                password_entry.set_visibility(visible)
+                confirm_entry.set_visibility(visible)
+
+            show_password.connect("toggled", on_show_toggled)
+
+            generate_button = Gtk.Button(label="Generate…")
+            generate_button.set_tooltip_text(
+                "Show the options and generate a random password"
+            )
+
+            generator_frame = Gtk.Frame(label="Password generator")
+            generator_frame.set_no_show_all(True)
+            generator_frame.set_margin_top(4)
+            generator_box = Gtk.Box(
+                orientation=Gtk.Orientation.VERTICAL, spacing=8
+            )
+            generator_box.set_border_width(8)
+            generator_frame.add(generator_box)
+
+            length_row = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=8
+            )
+            length_label = Gtk.Label(label="Length", xalign=0)
+            length_label.set_hexpand(True)
+            length_row.pack_start(length_label, True, True, 0)
+            length_spin = Gtk.SpinButton.new_with_range(
+                PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, 1
+            )
+            length_spin.set_numeric(True)
+            length_spin.set_value(PASSWORD_DEFAULT_LENGTH)
+            length_spin.set_tooltip_text(
+                f"Number of characters ({PASSWORD_MIN_LENGTH} "
+                f"to {PASSWORD_MAX_LENGTH})."
+            )
+            length_row.pack_end(length_spin, False, False, 0)
+            generator_box.pack_start(length_row, False, False, 0)
+
+            options_grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+            generator_box.pack_start(options_grid, False, False, 0)
+            lower_check = Gtk.CheckButton(label="Lowercase (a-z)")
+            lower_check.set_active(True)
+            options_grid.attach(lower_check, 0, 0, 1, 1)
+            upper_check = Gtk.CheckButton(label="Uppercase (A-Z)")
+            upper_check.set_active(True)
+            options_grid.attach(upper_check, 1, 0, 1, 1)
+            digits_check = Gtk.CheckButton(label="Digits (0-9)")
+            digits_check.set_active(True)
+            options_grid.attach(digits_check, 0, 1, 1, 1)
+            symbols_check = Gtk.CheckButton(label="Symbols")
+            symbols_check.set_active(False)
+            symbols_check.set_tooltip_text(
+                "ASCII symbols without space, quotes, backslash or apostrophe"
+            )
+            options_grid.attach(symbols_check, 1, 1, 1, 1)
+
+            generator_error = Gtk.Label(xalign=0)
+            generator_error.set_line_wrap(True)
+            generator_error.set_no_show_all(True)
+            generator_error.get_style_context().add_class("error")
+            generator_box.pack_start(generator_error, False, False, 0)
+
+            def regenerate() -> None:
+                try:
+                    generated = generate_password(
+                        int(length_spin.get_value()),
+                        lower_check.get_active(),
+                        upper_check.get_active(),
+                        digits_check.get_active(),
+                        symbols_check.get_active(),
+                    )
+                except AppError as exc:
+                    generator_error.set_text(str(exc))
+                    generator_error.show()
+                    return
+                generator_error.hide()
+                password_entry.set_text(generated)
+                confirm_entry.set_text(generated)
+                show_password.set_active(True)
+
+            def on_generate_clicked(_button) -> None:
+                if not generator_frame.get_visible():
+                    # The frame carries no_show_all, so show its children too.
+                    generator_frame.show()
+                    generator_frame.get_child().show_all()
+                regenerate()
+
+            def on_generator_option_changed(_widget) -> None:
+                if generator_frame.get_visible():
+                    regenerate()
+
+            generate_button.connect("clicked", on_generate_clicked)
+            length_spin.connect("value-changed", on_generator_option_changed)
+            for check in (
+                lower_check,
+                upper_check,
+                digits_check,
+                symbols_check,
+            ):
+                check.connect("toggled", on_generator_option_changed)
+
+            error_label = Gtk.Label(xalign=0)
+            error_label.set_line_wrap(True)
+            error_label.set_no_show_all(True)
+            error_label.get_style_context().add_class("error")
+
+            row = 0
+
+            def add_row(label: str, widget, colspan: int = 1) -> None:
+                nonlocal row
+                grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+                grid.attach(widget, 1, row, colspan, 1)
+                if isinstance(widget, Gtk.Entry):
+                    widget.set_activates_default(True)
+                row += 1
+
+            add_row("Account", account_label)
+            add_row("New password", password_entry)
+            password_actions = Gtk.Box(
+                orientation=Gtk.Orientation.HORIZONTAL, spacing=8
+            )
+            password_actions.pack_start(show_password, False, False, 0)
+            password_actions.pack_end(generate_button, False, False, 0)
+            add_row("", password_actions)
+            add_row("Confirm new password", confirm_entry)
+            grid.attach(generator_frame, 0, row, 2, 1)
+            row += 1
+            grid.attach(error_label, 0, row, 2, 1)
+
+            dialog.show_all()
+            while True:
+                if dialog.run() != Gtk.ResponseType.OK:
+                    dialog.destroy()
+                    return
+
+                new_password = password_entry.get_text()
+                confirm_password = confirm_entry.get_text()
+                if not new_password:
+                    error_label.set_text("Enter a new password.")
+                    error_label.show()
+                    continue
+                if new_password != confirm_password:
+                    error_label.set_text("The new passwords do not match.")
+                    error_label.show()
+                    continue
+
+                error_label.hide()
+                outcome: dict[str, str] = {}
+                dialog.set_deletable(False)
+                dialog.set_response_sensitive(Gtk.ResponseType.OK, False)
+                dialog.set_response_sensitive(Gtk.ResponseType.CANCEL, False)
+
+                def worker(password=new_password) -> None:
+                    try:
+                        outcome["account"] = change_account_password(password)
+                    except Exception as exc:
+                        outcome["error"] = str(exc)
+                    finally:
+                        GLib.idle_add(finish)
+
+                def finish() -> bool:
+                    dialog.response(Gtk.ResponseType.APPLY)
+                    return False
+
+                threading.Thread(target=worker, daemon=True).start()
+                dialog.run()
+                dialog.set_deletable(True)
+                dialog.set_response_sensitive(Gtk.ResponseType.OK, True)
+                dialog.set_response_sensitive(Gtk.ResponseType.CANCEL, True)
+                if "error" in outcome:
+                    error_label.set_text(outcome["error"])
+                    error_label.show()
+                    continue
+                if "account" not in outcome:
+                    error_label.set_text("The password change did not complete.")
+                    error_label.show()
+                    continue
+                break
+
+            dialog.destroy()
+            self.status_label.set_text(
+                f"Password changed for {outcome['account']}."
+            )
+
     install_css()
     window = ManagementWindow()
     window.connect("destroy", Gtk.main_quit)
@@ -2570,6 +3068,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the password from standard input instead of the terminal",
     )
     login.set_defaults(func=cmd_login)
+
+    change = sub.add_parser(
+        "change-password", help="change the account password on the server"
+    )
+    change.add_argument(
+        "--password-stdin",
+        action="store_true",
+        help="read the new password from standard input instead of the terminal",
+    )
+    change.set_defaults(func=cmd_change_password)
 
     refresh = sub.add_parser(
         "refresh", help="fetch the feed and write the launchers"
