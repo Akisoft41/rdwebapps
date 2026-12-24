@@ -892,3 +892,36 @@ logo for 14 applications, and `cmd` publishes a black console.
 
 - 108 unit tests pass, including that the log contains metadata and server
   rows but no password value.
+
+## 2026-12-24 — Desktop shortcut from the context menu
+
+### What changed
+
+- The right-click menu of an application (list, grid and columns) gained
+  **Create desktop shortcut** next to **Details…**.
+- `create_desktop_shortcut(slug)` copies the generated launcher
+  `~/.local/share/applications/rdwebapps-<slug>.desktop` to the user's desktop
+  folder under the same name. The folder is read from `xdg-user-dir DESKTOP`
+  (`~/Bureau` here), falling back to `~/Desktop` when the command is missing
+  or fails. The copy is written atomically with mode `0755`, then marked with
+  `gio set <file> metadata::trusted true`; a missing or failing `gio` only
+  warns, the shortcut remains. An existing shortcut is replaced.
+- Success is shown in the status line with the `~`-shortened path, errors in
+  the error bar. Missing manifest entry, launcher or desktop folder are
+  explicit errors.
+
+### Decisions
+
+- The shortcut is a copy of the existing launcher, so it carries the same
+  command, icon and `StartupWMClass` without rebuilding them.
+- Copies are frozen at creation: refresh neither updates their title/icon nor
+  removes them when an application disappears. Noted in `TODO.md`.
+
+### Verification
+
+- 119 unit tests pass, including the desktop directory lookup and fallback,
+  the `gio` call and its warnings, and shortcut creation, mode, trust call,
+  replacement and error paths.
+- `desktop_directory()` returns `/home/pascal/Bureau` on this machine and
+  `gio` is installed. The context menu entry was not clicked on the live
+  display; the GUI part is compile-checked only.

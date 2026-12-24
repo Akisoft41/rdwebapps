@@ -104,8 +104,24 @@ the sessions alone.
 
 ## Context menu
 
-Right-clicking an entry in any view opens a menu with **Details…**, a
-read-only dialog: title, slug, resource ID and type; the paths of the `.rdp`
+Right-clicking an entry in any view opens a menu with **Create desktop
+shortcut** and **Details…**.
+
+**Create desktop shortcut** copies the generated launcher
+(`~/.local/share/applications/rdwebapps-<slug>.desktop`) to the user's desktop
+folder under the same name (`create_desktop_shortcut(slug)`). The folder comes
+from `xdg-user-dir DESKTOP` (`~/Bureau` on this machine), with `~/Desktop` as
+fallback. The copy is written atomically with mode `0755` and marked with
+`gio set <file> metadata::trusted true` so Cinnamon/Nemo starts it without an
+untrusted-launcher prompt; a `gio` failure is a warning, the shortcut stays.
+An existing shortcut with the same name is replaced. Success appears in the
+status line (`Desktop shortcut created: ~/Bureau/rdwebapps-<slug>.desktop`),
+failures in the error bar. The copy is frozen at creation: later refreshes do
+not update its title or icon, and it stays on the desktop when the application
+disappears from the feed.
+
+**Details…** opens a read-only dialog: title, slug, resource ID and type; the
+paths of the `.rdp`
 file, the icon and the launcher (with `~` for the home directory); and the
 main `.rdp` values — full address with port, gateway, program, command line,
 load balance. `Command line` is the argument string the server publishes for

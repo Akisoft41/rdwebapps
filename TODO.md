@@ -14,6 +14,10 @@ Format: `- [ ] YYYY-MM-DD — task (optional context)`
 
 ## To decide
 
+- [ ] 2026-12-24 — Keep desktop shortcuts in sync with refresh (update when
+  the title or icon changes, remove when the application disappears, or leave
+  them as copies created on demand)
+
 - [ ] 2026-12-06 — Should full desktops be exposed too when the feed
   publishes them, or RemoteApps only?
 - [ ] 2026-12-06 — Support non-PNG icon payloads if a deployment sends them

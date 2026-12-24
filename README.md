@@ -204,8 +204,11 @@ refresh and an error bar. The list can be shown as rows, as an icon grid or as
 wrapping cards; double-clicking an entry launches the application, with a
 spinner over its icon while the session starts. The window remembers its size,
 position and view. The title shows the feed host. Right-clicking an entry
-opens a technical details dialog. GTK is imported only for this command, so
-the core stays usable without PyGObject. Details:
+opens a menu to create a desktop shortcut or show a technical details dialog.
+A shortcut is a copy of the generated launcher in the user's desktop folder
+(`~/Bureau` here), executable and marked as trusted; existing shortcuts are
+replaced, but later refreshes do not update or remove them. GTK is imported
+only for this command, so the core stays usable without PyGObject. Details:
 [`notes/gui.md`](notes/gui.md).
 
 ## Decisions

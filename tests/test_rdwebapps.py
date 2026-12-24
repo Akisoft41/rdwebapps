@@ -1539,5 +1539,156 @@ class ChangePasswordCliTests(unittest.TestCase):
         self.assertNotIn("new-secret", stream.getvalue())
 
 
+class DesktopDirectoryTests(unittest.TestCase):
+    def test_uses_xdg_user_dir(self):
+        result = types.SimpleNamespace(
+            returncode=0, stdout="/home/alice/Bureau\n", stderr=""
+        )
+        with mock.patch.object(
+            rdwebapps.subprocess, "run", return_value=result
+        ) as run:
+            self.assertEqual(
+                Path("/home/alice/Bureau"), rdwebapps.desktop_directory()
+            )
+        self.assertEqual(["xdg-user-dir", "DESKTOP"], run.call_args.args[0])
+
+    def test_fallback_when_xdg_user_dir_fails(self):
+        result = types.SimpleNamespace(returncode=1, stdout="", stderr="")
+        with mock.patch.object(rdwebapps.subprocess, "run", return_value=result):
+            self.assertEqual(
+                Path.home() / "Desktop", rdwebapps.desktop_directory()
+            )
+
+    def test_fallback_when_xdg_user_dir_is_missing(self):
+        with mock.patch.object(
+            rdwebapps.subprocess, "run", side_effect=FileNotFoundError()
+        ):
+            self.assertEqual(
+                Path.home() / "Desktop", rdwebapps.desktop_directory()
+            )
+
+
+class TrustDesktopFileTests(unittest.TestCase):
+    def test_runs_gio_set(self):
+        result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(
+            rdwebapps.subprocess, "run", return_value=result
+        ) as run:
+            rdwebapps.trust_desktop_file(Path("/tmp/a.desktop"))
+        run.assert_called_once_with(
+            ["gio", "set", "/tmp/a.desktop", "metadata::trusted", "true"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_failure_warns_without_raising(self):
+        result = types.SimpleNamespace(
+            returncode=1, stdout="", stderr="no metadata daemon\n"
+        )
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(rdwebapps.subprocess, "run", return_value=result),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rdwebapps.trust_desktop_file(Path("/tmp/a.desktop"))
+        self.assertIn("warning", stderr.getvalue())
+        self.assertIn("no metadata daemon", stderr.getvalue())
+
+    def test_missing_gio_warns_without_raising(self):
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(
+                rdwebapps.subprocess, "run", side_effect=FileNotFoundError()
+            ),
+            contextlib.redirect_stderr(stderr),
+        ):
+            rdwebapps.trust_desktop_file(Path("/tmp/a.desktop"))
+        self.assertIn("gio is not installed", stderr.getvalue())
+
+
+class DesktopShortcutTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        root = Path(self.tempdir.name)
+        self.manifest_path = root / "manifest.json"
+        self.manifest_path.write_text(
+            json.dumps(
+                {
+                    "resources": [
+                        {
+                            "id": "res-1",
+                            "slug": "calculator",
+                            "title": "Calculator",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.apps = root / "applications"
+        self.apps.mkdir()
+        self.desktop = root / "Bureau"
+        self.desktop.mkdir()
+        self.launcher = self.apps / "rdwebapps-calculator.desktop"
+        self.launcher.write_text(
+            "[Desktop Entry]\nType=Application\nName=Calculator\n", encoding="utf-8"
+        )
+        self.patches = [
+            mock.patch.object(rdwebapps, "MANIFEST_PATH", self.manifest_path),
+            mock.patch.object(rdwebapps, "APPLICATIONS_DIR", self.apps),
+            mock.patch.object(
+                rdwebapps, "desktop_directory", return_value=self.desktop
+            ),
+            mock.patch.object(rdwebapps, "trust_desktop_file"),
+        ]
+        self.trust = None
+        for patch in self.patches:
+            result = patch.start()
+            if patch.attribute == "trust_desktop_file":
+                self.trust = result
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.tempdir.cleanup()
+
+    def test_copies_launcher_as_executable_and_trusts_it(self):
+        target = rdwebapps.create_desktop_shortcut("calculator")
+        self.assertEqual(self.desktop / "rdwebapps-calculator.desktop", target)
+        self.assertEqual(
+            self.launcher.read_text(encoding="utf-8"),
+            target.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(0o755, target.stat().st_mode & 0o777)
+        self.trust.assert_called_once_with(target)
+
+    def test_replaces_an_existing_shortcut(self):
+        target = self.desktop / "rdwebapps-calculator.desktop"
+        target.write_text("old shortcut\n", encoding="utf-8")
+        self.assertEqual(target, rdwebapps.create_desktop_shortcut("calculator"))
+        self.assertIn("Name=Calculator", target.read_text(encoding="utf-8"))
+        self.assertNotIn("old shortcut", target.read_text(encoding="utf-8"))
+
+    def test_unknown_application_is_an_error(self):
+        with self.assertRaises(rdwebapps.AppError):
+            rdwebapps.create_desktop_shortcut("unknown")
+        self.assertFalse(list(self.desktop.iterdir()))
+
+    def test_missing_launcher_is_an_error(self):
+        self.launcher.unlink()
+        with self.assertRaises(rdwebapps.AppError) as caught:
+            rdwebapps.create_desktop_shortcut("calculator")
+        self.assertIn("run refresh", str(caught.exception))
+        self.assertFalse(list(self.desktop.iterdir()))
+
+    def test_missing_desktop_directory_is_an_error(self):
+        self.desktop.rmdir()
+        with self.assertRaises(rdwebapps.AppError) as caught:
+            rdwebapps.create_desktop_shortcut("calculator")
+        self.assertIn("desktop directory does not exist", str(caught.exception))
+        self.trust.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

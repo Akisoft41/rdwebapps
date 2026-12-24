@@ -1309,6 +1309,71 @@ def purge_orphan_launchers(keep: set[str]) -> int:
     return removed
 
 
+def desktop_directory() -> Path:
+    """User Desktop folder, as configured in XDG user directories."""
+    try:
+        result = subprocess.run(
+            ["xdg-user-dir", "DESKTOP"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return Path.home() / "Desktop"
+    if result.returncode == 0:
+        value = result.stdout.strip()
+        if value:
+            return Path(value)
+    return Path.home() / "Desktop"
+
+
+def trust_desktop_file(path: Path) -> None:
+    """Mark a desktop launcher as trusted for Nemo/Cinnamon."""
+    try:
+        result = subprocess.run(
+            ["gio", "set", str(path), "metadata::trusted", "true"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        warn("gio is not installed; the desktop shortcut is not marked as trusted")
+        return
+    if result.returncode != 0:
+        detail = " ".join(result.stderr.split()) or f"exit code {result.returncode}"
+        warn(f"cannot mark the shortcut as trusted: {detail}")
+
+
+def create_desktop_shortcut(slug: str) -> Path:
+    """Copy the generated launcher of an application onto the desktop."""
+    manifest, _ = parse_manifest()
+    resources = {
+        str(item["slug"])
+        for item in manifest.get("resources", [])
+        if isinstance(item, dict) and item.get("slug")
+    }
+    if slug not in resources:
+        fail(f"unknown application {slug!r}; run refresh then list")
+    launcher_name = f"{LAUNCHER_PREFIX}{slug}.desktop"
+    launcher_path = APPLICATIONS_DIR / launcher_name
+    try:
+        content = launcher_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        fail(f"missing {launcher_path}; run refresh")
+    except OSError as exc:
+        fail(f"cannot read {launcher_path}: {exc}")
+    desktop = desktop_directory()
+    if not desktop.is_dir():
+        fail(f"the desktop directory does not exist: {desktop}")
+    target = desktop / launcher_name
+    try:
+        write_atomic(target, content, 0o755)
+    except OSError as exc:
+        fail(f"cannot create {target}: {exc}")
+    trust_desktop_file(target)
+    return target
+
+
 # --- Launching --------------------------------------------------------------
 
 
@@ -2616,6 +2681,11 @@ def run_gui() -> None:
 
         def popup_details(self, slug: str, event) -> None:
             menu = Gtk.Menu()
+            shortcut_item = Gtk.MenuItem(label="Create desktop shortcut")
+            shortcut_item.connect(
+                "activate", lambda _item: self.create_shortcut(slug)
+            )
+            menu.append(shortcut_item)
             item = Gtk.MenuItem(label="Details…")
             item.connect("activate", lambda _item: self.show_details(slug))
             menu.append(item)
@@ -2623,6 +2693,14 @@ def run_gui() -> None:
             menu.show_all()
             menu.popup_at_pointer(event)
             self.menu = menu
+
+        def create_shortcut(self, slug: str) -> None:
+            try:
+                path = create_desktop_shortcut(slug)
+            except AppError as exc:
+                self.show_error(str(exc))
+                return
+            self.set_status(f"Desktop shortcut created: {display_path(path)}")
 
         def show_details(self, slug: str) -> None:
             resource = self.resources.get(slug)
